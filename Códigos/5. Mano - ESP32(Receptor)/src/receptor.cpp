@@ -20,8 +20,9 @@
 // RANGOS: los de pulgar, indice, medio, anular y muneca son los calibrados con la mano
 // armada en "2. Mano - Servos_esp32_PCA" (prueba sin guante, 2026-11-15), con la MISMA
 // escala de pulso (600-2400 us los dedos, 500-2500 los DS3225).
-// El MENIQUE (S5, S10, S16) y la apertura del ANULAR (S15) todavia no se calibraron:
-// estan DESACTIVADOS (sin pulso). Para usarlos, poner su canal del PCA en SERVOS[].
+// MENIQUE (S5, S10, S16) agregado el 2026-11-16 con los rangos que dio la usuaria (sin probar).
+// La apertura del ANULAR (S15) todavia no se calibro: esta DESACTIVADA (sin pulso).
+// Para usarla, poner su canal del PCA en SERVOS[].
 //
 // MUNECA: flex 6 (adelante), flex 7 y flex 8 (los dos costados). Los tres se
 // arrastran entre si por como estan en el guante, asi que con la muneca
@@ -58,6 +59,7 @@
 //            del menique y del pulgar (7 s cada postura). Mide cuanto cambian los
 //            flex 6, 7 y 8 en cada postura y separa los dos movimientos.
 //            Con la muneca compensada, c solo vuelve a tomar su centro.
+//   mp     : lo mismo que m pero PASO A PASO: cada postura se toma al enviar n (promedia 2 s)
 //   x      : quitar la compensacion de muneca (cada flex por separado)
 //   o7     : tomar la resistencia actual del flex 7 como "otro lado"
 //            (solo flex bidireccionales)
@@ -166,6 +168,7 @@ typedef struct {
 //   Indice: Flex 2 0-180 | nudillo 0-90 | lateral 0-120 (0 con los dedos juntos/estirados)
 //   Medio:  Flex 3 0-180 | nudillo 0-80
 //   Anular: Flex 4 0-180 | nudillo 0-80
+//   Menique: Flex 5 0-180 | nudillo 0-80 | lateral 0-180 (0 con los dedos juntos, sentido sin verificar)
 //   Muneca: adelante 90 (derecha) -> 110 | lateral 100 (centro) -> 120 menique / 76 pulgar
 // Si un servo de apertura va para el lado contrario al del guante, intercambiar sus angulos
 // con a (ej: a9 120 0) y despues pasarlo aca.
@@ -176,17 +179,17 @@ ServoDedo SERVOS[CANT_CANALES] = {
   {"S2 MG90S",   "F2",   SENSOR_FLEX, 1,              1,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 2 flex 2 (indice)
   {"S3 MG90S",   "F3",   SENSOR_FLEX, 2,              2,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 3 flex 3 (medio)
   {"S4 MG90S",   "F4",   SENSOR_FLEX, 3,              3,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 4 flex 4 (anular)
-  {"S5 MG90S",   "F5",   SENSOR_FLEX, 4,              SERVO_DESACTIVADO, MG90S_DEDOS_MIN_US, MG90S_DEDOS_MAX_US, 0, 180, SIN_OTRO_LADO, 0},  // 5 flex 5 (menique) PCA 4: sin calibrar
+  {"S5 MG90S",   "F5",   SENSOR_FLEX, 4,              4,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 5 flex 5 (menique)
   {"S11+S12",    "F6",   SENSOR_FLEX, 5,              CANAL_MUNECA,      DS3225_MIN_US, DS3225_MAX_US,  90, 110, SIN_OTRO_LADO,  90},  // 6 flex 6: muneca adelante
   {"S11+S12",    "F7",   SENSOR_FLEX, 6,              CANAL_MUNECA,      DS3225_MIN_US, DS3225_MAX_US, 100, 120, 76,            100},  // 7 flex 7: muneca lateral
   {"S13 MG92B",  "Bpul", SENSOR_POT,  POT_BASE + 0,   12,                DEDOS_MIN_US, DEDOS_MAX_US,    11, 110, SIN_OTRO_LADO,  11},  // 8 apertura pulgar
   {"S14 MG92B",  "Bind", SENSOR_POT,  POT_BASE + 1,   13,                DEDOS_MIN_US, DEDOS_MAX_US,     0, 120, SIN_OTRO_LADO,   0},  // 9 lateral indice
   {"S15 MG92B",  "Banu", SENSOR_POT,  POT_BASE + 3,   SERVO_DESACTIVADO, MG92B_MIN_US, MG92B_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 10 apertura anular PCA 14: sin calibrar
-  {"S16 MG92B",  "Bmen", SENSOR_POT,  POT_BASE + 4,   SERVO_DESACTIVADO, MG92B_MIN_US, MG92B_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 11 apertura menique PCA 15: sin calibrar
+  {"S16 MG92B",  "Bmen", SENSOR_POT,  POT_BASE + 4,   15,                DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 11 lateral menique (0 = dedos juntos, SIN verificar el sentido)
   {"S6 MG90S",   "Apul", SENSOR_POT,  POT_ARRIBA + 0, 5,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 12 nudillo pulgar
   {"S7 MG90S",   "Aind", SENSOR_POT,  POT_ARRIBA + 1, 6,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  90, SIN_OTRO_LADO,   0},  // 13 nudillo indice
   {"S9 MG90S",   "Aanu", SENSOR_POT,  POT_ARRIBA + 3, 8,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  80, SIN_OTRO_LADO,   0},  // 14 nudillo anular
-  {"S10 MG90S",  "Amen", SENSOR_POT,  POT_ARRIBA + 4, SERVO_DESACTIVADO, MG90S_DEDOS_MIN_US, MG90S_DEDOS_MAX_US, 0, 180, SIN_OTRO_LADO, 0},  // 15 nudillo menique PCA 9: sin calibrar
+  {"S10 MG90S",  "Amen", SENSOR_POT,  POT_ARRIBA + 4, 9,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  80, SIN_OTRO_LADO,   0},  // 15 nudillo menique
   {"S8 MG90S",   "Amed", SENSOR_POT,  POT_ARRIBA + 2, 7,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  80, SIN_OTRO_LADO,   0},  // 16 nudillo medio (M2 C3)
 };
 // Indices en SERVOS[] usados por la compensacion del pulgar
@@ -1314,7 +1317,7 @@ void terminarCalibracionInicio() {
   imprimirEncabezado();
 }
 
-void iniciarCalibracionMuneca();   // esta mas abajo
+void iniciarCalibracionMuneca(bool pasoAPaso = false);   // esta mas abajo
 
 // completa = true (boton del guante): dedos y despues muneca (c + m seguidas)
 void iniciarCalibracionGuiada(bool completa = false) {
@@ -1427,26 +1430,49 @@ void avanzarCalibracionGuiada() {
 // =====================================================
 // CALIBRACION DE MUNECA (comando m)
 // =====================================================
+// Modo PASO A PASO (comando mp): cada fase espera el comando n; ahi promedia
+// MUN_TOMA_MS y pasa a la siguiente (en vez de avanzar por tiempo)
+#define MUN_TOMA_MS 2000
+bool munecaPasoAPaso = false;
+bool munTomando = false;
+uint32_t munTomaInicio = 0;
+
 void avisarFaseMuneca() {
-  Serial.printf(">>> MUNECA %d/%d: %s\n", faseMuneca + 1, CANT_FASES_MUNECA, FASES_MUNECA[faseMuneca].aviso);
+  Serial.printf(">>> MUNECA %d/%d: %s%s\n", faseMuneca + 1, CANT_FASES_MUNECA, FASES_MUNECA[faseMuneca].aviso,
+                munecaPasoAPaso ? "  -> enviar n cuando este en la postura" : "");
 }
 
-void iniciarCalibracionMuneca() {
+void iniciarCalibracionMuneca(bool pasoAPaso) {
   if (!hayDatos || calibrandoInicio) { Serial.println(">>> Sin datos del guante: no se puede calibrar"); return; }
   for (int k = 0; k < CANT_POSTURAS; k++) {
     for (int j = 0; j < 3; j++) munSuma[k][j] = 0;
     munCant[k] = 0;
   }
   faseMuneca = 0;
+  munecaPasoAPaso = pasoAPaso;
+  munTomando = false;
   calEstado = CAL_MUNECA;
   calInicio = millis();
-  Serial.println("\n>>> CALIBRACION DE MUNECA: mano abierta, seguir las indicaciones");
+  Serial.printf("\n>>> CALIBRACION DE MUNECA%s: mano abierta, seguir las indicaciones\n",
+                pasoAPaso ? " PASO A PASO" : "");
   avisarFaseMuneca();
+}
+
+// Paso a paso: tomar la postura actual (comando n)
+void tomarPosturaMuneca() {
+  if (calEstado != CAL_MUNECA || !munecaPasoAPaso) {
+    Serial.println(">>> n solo sirve en la calibracion de muneca paso a paso (mp)");
+    return;
+  }
+  if (munTomando) return;
+  munTomando = true;
+  munTomaInicio = millis();
+  Serial.printf(">>> Tomando postura %d/%d (quieta %d s)...\n", faseMuneca + 1, CANT_FASES_MUNECA, MUN_TOMA_MS / 1000);
 }
 
 // Junta datos de la fase actual (solo despues de llegar a la postura)
 void juntarDatosMuneca(const PaqueteGuante &p) {
-  if (millis() - calInicio < CAL_DESCARTE_MS) return;
+  if (munecaPasoAPaso ? !munTomando : millis() - calInicio < CAL_DESCARTE_MS) return;
   uint8_t k = FASES_MUNECA[faseMuneca].postura;
   for (int j = 0; j < 3; j++) munSuma[k][j] += lecturaFlex(p.resistencia[FLEX_MUNECA[j]]);
   munCant[k]++;
@@ -1525,7 +1551,10 @@ void terminarCalibracionMuneca() {
 }
 
 void avanzarCalibracionMuneca() {
-  if (millis() - calInicio < FASES_MUNECA[faseMuneca].duracionMs) return;
+  if (munecaPasoAPaso) {
+    if (!munTomando || millis() - munTomaInicio < MUN_TOMA_MS) return;
+    munTomando = false;
+  } else if (millis() - calInicio < FASES_MUNECA[faseMuneca].duracionMs) return;
   if (++faseMuneca >= CANT_FASES_MUNECA) { terminarCalibracionMuneca(); return; }
   calInicio = millis();
   avisarFaseMuneca();
@@ -1943,7 +1972,9 @@ void ejecutarComando(char *linea) {
       irAHome(true);
     }
   } else if (c == 'm') {
-    iniciarCalibracionMuneca();
+    iniciarCalibracionMuneca(tolower(linea[1]) == 'p');   // mp = paso a paso
+  } else if (c == 'n') {
+    tomarPosturaMuneca();
   } else if (c == 'x') {
     munecaCalibrada = false;   // vuelve a mover cada flex de la muneca por separado
     guardarMuneca();
