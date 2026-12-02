@@ -1,4 +1,6 @@
-<img src="https://github.com/JonatanBogadoUNLZ/PPS-Jonatan-Bogado/blob/9952aac097aca83a1aadfc26679fc7ec57369d82/LOGO%20AZUL%20HORIZONTAL%20-%20fondo%20transparente.png?raw=true" alt="Universidad Nacional de Lomas de Zamora — Facultad de Ingeniería" width="420">
+<div align="center">
+<img width="100%" alt="Banner_KUKO_Delta_Carbon" src="https://github.com/user-attachments/assets/3c6adcc1-a618-4cc2-b73e-77055bdcb245" />
+<br>
 
 # UNLZ — Facultad de Ingeniería (Plantilla de Proyecto)
 ## Ingeniería Mecatrónica — README + estructura estándar
