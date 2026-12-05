@@ -8,11 +8,11 @@
 ## Mano robótica de 15 grados de libertad controlada remotamente mediante un guante.
 
 **Tipo:** Proyecto Final (PF)  
-**Año / Cuatrimestre:** 2026 / 2C
+**Año / Cuatrimestre:** 2026 / 2C  
 **Carrera:** Ingeniería Mecatrónica  
-**Materia:** Proyecto en Ingeniería Mecatrónica 
-**Docentes:** Ezequiel Blanca, Cristian Leandro Lukaszewicz y Juan Ignacio Szombach
-**Autor/es:** GRASSI, Mayra Anabel - 40975325 · GALINDREZ, Thomas Agustin - 43320779
+**Materia:** Proyecto en Ingeniería Mecatrónica  
+**Docentes:** Ezequiel Blanca, Cristian Leandro Lukaszewicz y Juan Ignacio Szombach  
+**Autor/es:** GRASSI, Mayra Anabel - 40975325 · GALINDREZ, Thomas Agustin - 43320779  
 
 ## Índice
  [Introducción / Objetivo](#introducción-objetivo)
