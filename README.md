@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="MULTIMEDIA/banner-genesys.png" alt="Genesys — Mano humanoide robótica controlada mediante un guante" width="100%">
+</p>
+
 <div align="center">
 
 <img src="https://github.com/JonatanBogadoUNLZ/PPS-Jonatan-Bogado/blob/9952aac097aca83a1aadfc26679fc7ec57369d82/LOGO%20AZUL%20HORIZONTAL%20-%20fondo%20transparente.png?raw=true" alt="Universidad Nacional de Lomas de Zamora — Facultad de Ingeniería" width="420">
