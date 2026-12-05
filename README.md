@@ -11,14 +11,6 @@
 
 <br>
 
-<img src="https://img.shields.io/badge/ESP32-E7352C?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32">
-<img src="https://img.shields.io/badge/Arduino_IDE-00878F?style=for-the-badge&logo=arduino&logoColor=white" alt="Arduino IDE">
-<img src="https://img.shields.io/badge/C++-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++">
-<img src="https://img.shields.io/badge/ESP--NOW-Radio-5C2D91?style=for-the-badge" alt="ESP-NOW">
-<img src="https://img.shields.io/badge/Estado-En_desarrollo-F2C744?style=for-the-badge" alt="Estado: en desarrollo">
-
-<br><br>
-
 <table>
   <tr><td><b>Tipo</b></td><td>Proyecto Final (PF)</td></tr>
   <tr><td><b>Año / Cuatrimestre</b></td><td>2026 / 2C</td></tr>
