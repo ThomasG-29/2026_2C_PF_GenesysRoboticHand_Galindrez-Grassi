@@ -34,15 +34,15 @@ El proyecto se enfoca en el diseño y materialización de una mano robótica que
 
 ## Brief
 
-**Descripción:**
+**Descripción:**  
 El proyecto Genesys consiste en el diseño y construcción de una mano robótica con forma humana que copia, en tiempo real, los movimientos de la mano de una persona. Estos movimientos se realizan mediante un guante con sensores en cada articulación de los dedos y muñeca, permitiendo que una persona, al colocarse el guante pueda mover su mano y la mano pueda imitar estos movimientos de manera remota y a distancia.
 Para lograr esto, la mano y el guante tienen sus circuitos y programaciones independiente, pero se encuentran comunicados entre si, siendo el guante el que transmite los datos y la mano la que los recibe para luego traducirlos en los movimientos correspondientes.
 
-**Finalidad:**
+**Finalidad:**  
 El objetivo es poder agarrar y mover objetos a distancia, sin tener que estar físicamente al lado de ellos. La persona trabaja cómoda y segura con el guante puesto, y la mano robótica hace el trabajo donde haga falta.
 Esto puede ser de utilidad por ejemplo en espacios confinados, en donde el acceso es peligroso, incómodo o inaccesible por el ser humano: en reactores nucleares, en donde haya que acceder a sectores con radiación, en cualquier sector donde se presenten gases tóxicos o temperaturas muy bajas o elevadas y cualquier sector donde las condiciones no sean las adecuadas y peligren la salud o vida misma de las personas. La idea central es que manejar el robot sea tan natural como mover la propia mano y que no haga falta aprender botones ni comandos.
 
-**Funcionamiento:**
+**Funcionamiento:**  
 1.	La persona mueve la mano. El guante tiene sensores a lo largo de cada dedo que detectan cuánto se cierra o abre y hacia que lado se mueve. Una pequeña caja en la muñeca, con su circuito y batería propia, junta esa información.
 2.	El guante envía la orden. La caja manda los movimientos por radio a la mano robótica, en una fracción de segundo. No necesita internet ni cables entre ambos.
 3.	La mano robótica copia el gesto. Dentro de la mano hay 15 pequeños servo motores que funcionan como músculos: tiran de los dedos mediante hilos resistentes para abrirlos o cerrarlos igual que una mano humana con sus tendones y músculos.
