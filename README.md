@@ -15,18 +15,18 @@
 **Autor/es:** GRASSI, Mayra Anabel - 40975325 · GALINDREZ, Thomas Agustin - 43320779  
 
 ## Índice
- [Introducción / Objetivo](#introducción-objetivo)
- [Brief](#brief)
- [Descripción técnica](#descripción-técnica)
- [Arquitectura del sistema](#arquitectura-del-sistema)
- [Instrucciones de uso](#instrucciones-de-uso)
- [Tecnologías utilizadas](#tecnologías-utilizadas)
- [Listado de componentes](#listado-de-componentes)
- [Esquemáticos / Planos](#esquemáticos--planos)
- [Fotos / Videos](#fotos--videos)
- [Estructura del repositorio](#estructura-del-repositorio)
- [Autor](#autor)
- [Licencia](#licencia)
+ - [Introducción / Objetivo](#introducción-objetivo)
+ - [Brief](#brief)
+ - [Descripción técnica](#descripción-técnica)
+ - [Arquitectura del sistema](#arquitectura-del-sistema)
+ - [Instrucciones de uso](#instrucciones-de-uso)
+ - [Tecnologías utilizadas](#tecnologías-utilizadas)
+ - [Listado de componentes](#listado-de-componentes)
+ - [Esquemáticos / Planos](#esquemáticos--planos)
+ - [Fotos / Videos](#fotos--videos)
+ - [Estructura del repositorio](#estructura-del-repositorio)
+ - [Autor](#autor)
+ - [Licencia](#licencia)
 
 ## Introducción / Objetivo
 
