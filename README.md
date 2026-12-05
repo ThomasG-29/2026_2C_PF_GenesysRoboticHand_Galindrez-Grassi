@@ -308,11 +308,27 @@ Genesys/
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
 
 
+<a id="autores"></a>
+## Autores
+
+<table>
+<tr>
+<td align="center" width="280">
+<b>GRASSI, Mayra Anabel</b><br>
+Legajo: 40975325<br>
+Mail: mayragrassi.98@gmail.com<br>
+</td>
+<td align="center" width="280">
+<b>GALINDREZ, Thomas Agustin</b><br>
+Legajo: 43320779<br>
+Mail: thomasagus29@gmail.com<br>
+</td>
+</tr>
+</table>
+
 <div align="center">
 
 **Genesys** · Proyecto Final de Ingeniería Mecatrónica<br>
 <sub>Universidad Nacional de Lomas de Zamora · Facultad de Ingeniería · 2026</sub>
 
 </div>
-
-**[PPS | PF] — [Proyecto] — FI-UNLZ — [2026] [1C|2C] — [Apellido1, Apellido2]**
