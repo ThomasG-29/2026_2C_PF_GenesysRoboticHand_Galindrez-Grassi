@@ -307,34 +307,6 @@ Genesys/
 
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
 
----
-
-<a id="autores"></a>
-## Autores
-
-<table>
-<tr>
-<td align="center" width="280">
-<b>GRASSI, Mayra Anabel</b><br>
-Legajo: 40975325<br>
-<sub>[mail / LinkedIn]</sub>
-</td>
-<td align="center" width="280">
-<b>GALINDREZ, Thomas Agustin</b><br>
-Legajo: 43320779<br>
-<sub>[mail / LinkedIn]</sub>
-</td>
-</tr>
-</table>
-
----
-
-<a id="licencia"></a>
-## Licencia
-
-[Tipo de licencia, por ejemplo MIT. Ver archivo `LICENSE`.]
-
----
 
 <div align="center">
 
