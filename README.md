@@ -239,13 +239,32 @@ flowchart LR
 <a id="tecnologias"></a>
 ## Tecnologías utilizadas
 
-| Área | Tecnología |
-|---|---|
-| **Robótica / Control** | [Arduino / ESP32 / Raspberry / etc.] |
-| **Electrónica** | [sensores / drivers / etc.] |
-| **Programación** | [C/C++ / Python / etc.] |
-| **Plataformas / Tools** | [ROS / OpenCV / etc.] |
-| **IA (si aplica)** | [modelo / técnica] |
+<div align="center">
+
+<table>
+<tr>
+<td><b>Microcontroladores</b></td>
+<td><img src="https://img.shields.io/badge/ESP32-E7352C?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32"></td>
+</tr>
+<tr>
+<td><b>Comunicación</b></td>
+<td><img src="https://img.shields.io/badge/ESP--NOW-Radio-5C2D91?style=for-the-badge" alt="ESP-NOW"></td>
+</tr>
+<tr>
+<td><b>Programación</b></td>
+<td><img src="https://img.shields.io/badge/C++-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++"></td>
+</tr>
+<tr>
+<td><b>Entorno de desarrollo</b></td>
+<td><img src="https://img.shields.io/badge/Arduino_IDE-00878F?style=for-the-badge&logo=arduino&logoColor=white" alt="Arduino IDE"></td>
+</tr>
+<tr>
+<td><b>Electrónica</b></td>
+<td>[sensores / drivers / etc.]</td>
+</tr>
+</table>
+
+</div>
 
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
 
@@ -287,23 +306,6 @@ flowchart LR
 **Video demo:** `MULTIMEDIA/[archivo]` o [link]
 
 </div>
-
-<p align="right"><a href="#top">↑ Volver arriba</a></p>
-
----
-
-<a id="estructura"></a>
-## Estructura del repositorio
-
-```
-Genesys/
-├── CODIGO/        Código fuente del proyecto
-├── MULTIMEDIA/    Imágenes y videos
-├── PLANOS/        Esquemáticos y diagramas
-├── DATASHEET/     Hojas de datos y especificaciones
-├── INFORMES/      Informes, Gantt, manuales, PDFs
-└── README.md
-```
 
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
 
