@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="Multimedia/banner-genesys.png" alt="Genesys — Mano humanoide robótica controlada mediante un guante" width="100%">
+  <img src="Multimedia/banner-genesys.png" alt="Genesys — Mano humanoide robótica controlada mediante un guante" width="90%">
 </p>
+
+<div align="center">
 
 # Genesys - Mano humanoide robótica
 
