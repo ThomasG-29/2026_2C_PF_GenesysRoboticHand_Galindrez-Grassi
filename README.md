@@ -311,6 +311,7 @@ Genesys/
 <a id="autores"></a>
 ## Autores
 
+<div align="center">
 <table>
 <tr>
 <td align="center" width="280">
@@ -325,6 +326,7 @@ Mail: thomasagus29@gmail.com<br>
 </td>
 </tr>
 </table>
+</div>
 
 <div align="center">
 
