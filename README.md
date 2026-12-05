@@ -1,100 +1,21 @@
 <div align="center">
 <img src="https://github.com/JonatanBogadoUNLZ/PPS-Jonatan-Bogado/blob/9952aac097aca83a1aadfc26679fc7ec57369d82/LOGO%20AZUL%20HORIZONTAL%20-%20fondo%20transparente.png?raw=true" alt="Universidad Nacional de Lomas de Zamora — Facultad de Ingeniería" width="420">
+   
+**Universidad Nacional de Lomas de Zamora · Facultad de Ingeniería**
 <br>
-# UNLZ — Facultad de Ingeniería (Plantilla de Proyecto)
-## Ingeniería Mecatrónica — README + estructura estándar
 
-Este repositorio es una **PLANTILLA**.  
-Los estudiantes deben **usar este repo como base** (fork o “Use this template”) y **reemplazar los textos entre corchetes** `[ ... ]` con la información real de su proyecto.
+# Genesys - Mano humanoide robótica
+## Mano robótica de 15 grados de libertad controlada remotamente mediante un guante.
 
----
-
-## 📛 Naming del repositorio (OBLIGATORIO)
-
-El nombre del repositorio debe seguir este esquema:
-
-**`ANIO_CUATRIMESTRE_TIPO_PROYECTO_APELLIDOS`**
-
-Donde:
-- **ANIO**: año de cursada (ej. `2026`)
-- **CUATRIMESTRE**: `1C` o `2C`
-- **TIPO**: `PPS` o `PF` (Proyecto Final)
-- **PROYECTO**: nombre corto *sin espacios* (recomendado: `kebab-case` o `CamelCase`)
-- **APELLIDOS**: apellidos de integrantes separados por `_` (sin tildes, sin ñ)
-
-✅ Ejemplos:
-- `2026_1C_PPS_ComederoSmart_Salto_Vazquez`
-- `2026_2C_PF_MecaChess_Duarte_Diaz`
-- `2025_2C_PPS_Escaner3D_DalleRivePrieto_Labreniuk`
-
-> Nota: GitHub **no permite** usar “/” en el nombre del repositorio.  
-> Por eso se usa **TIPO = PPS o PF** como campo separado.
-
----
-
-## 🧩 Cómo usar esta plantilla (estudiantes)
-
-0) **Crear el repo con el nombre correcto (OBLIGATORIO)**  
-   Esquema: `ANIO_CUATRIMESTRE_TIPO_PROYECTO_APELLIDOS`
-
-1) Crear tu repositorio desde esta plantilla:
-   - Opción A (recomendada): **Use this template** → Create a new repository  
-   - Opción B: **Fork**
-
-2) Editar este archivo `README.md` completando todos los campos `[ ... ]`.
-
-3) Subir archivos a las carpetas correspondientes:
-   - Código en `CODIGO/`
-   - Planos y esquemas en `PLANOS/`
-   - Fotos / videos en `MULTIMEDIA/`
-   - Datasheets en `DATASHEET/`
-   - Informes en `INFORMES/`
-
----
-
-## ✅ Checklist de entrega
-- [ ] Naming correcto del repo: `ANIO_CUATRIMESTRE_TIPO_PROYECTO_APELLIDOS`
-- [ ] Título, autores, materia, **tipo (PPS/PF)**, año y cuatrimestre completos
-- [ ] Brief completo (one-liner + pitch + problema + solución + alcance + estado)
-- [ ] Instrucciones de uso reproducibles (otro puede correrlo)
-- [ ] Lista de componentes con cantidades y modelos
-- [ ] Esquemáticos/planos adjuntos en `PLANOS/`
-- [ ] Fotos / video demostración en `MULTIMEDIA/`
-- [ ] Informe PDF en `INFORMES/` (si aplica)
-
----
-
-# [TÍTULO DEL PROYECTO]
-
-**Tipo:** [PPS | PF]  
-**Año:** [2026] — **Cuatrimestre:** [1C | 2C]  
-
+**Tipo:** Proyecto Final (PF)  
+**Año / Cuatrimestre:** 2026 / 2C
 **Carrera:** Ingeniería Mecatrónica  
-**Materia / Curso:** [NOMBRE_DE_LA_MATERIA]  
-**Docente / Cátedra:** [NOMBRE_DOCENTE]  
-**Autor/es:** [APELLIDO, Nombre — Legajo] · [APELLIDO, Nombre — Legajo]
-
----
-
-## Introducción / Objetivo
-
-**Contexto (2–4 líneas):**  
-[Describir contexto general y necesidad.]
-
-**Problema a resolver:**  
-[Describir el problema de forma concreta.]
-
-**Objetivo general:**  
-[Qué logra el sistema.]
-
-**Objetivos específicos (opcional):**
-- [Objetivo 1]
-- [Objetivo 2]
-- [Objetivo 3]
-
----
+**Materia:** Proyecto en Ingeniería Mecatrónica 
+**Docentes:** [NOMBRE_DOCENTE]  
+**Autor/es:** GRASSI, Mayra Anabel - 40975325 · GALINDREZ, Thomas Agustin - 43320779
 
 ## Índice
+- [Introducción / Objetivo](#introducción-objetivo)
 - [Brief](#brief)
 - [Descripción técnica](#descripción-técnica)
 - [Arquitectura del sistema](#arquitectura-del-sistema)
@@ -107,39 +28,42 @@ Donde:
 - [Autor](#autor)
 - [Licencia](#licencia)
 
----
+## Introducción / Objetivo
+
+El proyecto se enfoca en el diseño y materialización de una mano robótica que se acerque lo mejor posible a una mano anatómica humana, utilizando diferentes tipos de actuadores y combinando sistemas de múltiple índole para lograrlo, teniendo la posibilidad de manejar la misma mediante una mano humana de forma remota. Este dispositivo en completo está orientado para poder realizar trabajos en entornos peligrosos o difíciles de acceder, en los cuales la habilidad manual de una persona sea importante, permitiendo entonces la conservación de esta. 
 
 ## Brief
 
-**One-liner (1 frase):**  
-[Qué hace el proyecto + para quién + beneficio principal.]
+**Descripción:**
+El proyecto Genesys consiste en el diseño y construcción de una mano robótica con forma humana que copia, en tiempo real, los movimientos de la mano de una persona. Estos movimientos se realizan mediante un guante con sensores en cada articulación de los dedos y muñeca, permitiendo que una persona, al colocarse el guante pueda mover su mano y la mano pueda imitar estos movimientos de manera remota y a distancia.
+Para lograr esto, la mano y el guante tienen sus circuitos y programaciones independiente, pero se encuentran comunicados entre si, siendo el guante el que transmite los datos y la mano la que los recibe para luego traducirlos en los movimientos correspondientes.
 
-**Elevator pitch (30 segundos):**  
-Este proyecto **[nombre del proyecto]** (tipo **[PPS/PF]**, **[AÑO] [CUATRIMESTRE]**) resuelve **[problema]** mediante **[solución]**.  
-Está orientado a **[público objetivo]** y permite **[beneficio medible]**.  
-Se implementa con **[tecnologías clave]** y se valida mediante **[pruebas/mediciones/demo]**.
+**Finalidad:**
+El objetivo es poder agarrar y mover objetos a distancia, sin tener que estar físicamente al lado de ellos. La persona trabaja cómoda y segura con el guante puesto, y la mano robótica hace el trabajo donde haga falta.
+Esto puede ser de utilidad por ejemplo en espacios confinados, en donde el acceso es peligroso, incómodo o inaccesible por el ser humano: en reactores nucleares, en donde haya que acceder a sectores con radiación, en cualquier sector donde se presenten gases tóxicos o temperaturas muy bajas o elevadas y cualquier sector donde las condiciones no sean las adecuadas y peligren la salud o vida misma de las personas. La idea central es que manejar el robot sea tan natural como mover la propia mano y que no haga falta aprender botones ni comandos.
 
-### Problema
-- **Contexto:** [laboratorio / industria / hogar / aula / etc.]
-- **Dolor principal:** [qué falla / qué es lento / qué es costoso / qué es riesgoso]
-- **Impacto:** [tiempo, costo, errores, seguridad, calidad]
-
-### Solución propuesta
-- **Qué hace (features):**
-  - [Funcionalidad 1]
-  - [Funcionalidad 2]
-  - [Funcionalidad 3]
-- **Cómo lo hace (alto nivel):** [sensor → control → actuador → visualización]
-- **Valor diferencial:** [por qué es mejor / distinto]
+**Funcionamiento:**
+1.	La persona mueve la mano. El guante tiene sensores a lo largo de cada dedo que detectan cuánto se cierra o abre y hacia que lado se mueve. Una pequeña caja en la muñeca, con su circuito y batería propia, junta esa información.
+2.	El guante envía la orden. La caja manda los movimientos por radio a la mano robótica, en una fracción de segundo. No necesita internet ni cables entre ambos.
+3.	La mano robótica copia el gesto. Dentro de la mano hay 15 pequeños servo motores que funcionan como músculos: tiran de los dedos mediante hilos resistentes para abrirlos o cerrarlos igual que una mano humana con sus tendones y músculos.
+Por seguridad, el guante tiene botones propios: uno de parada de emergencia que detiene el robot al instante, uno para volver a la posición inicial y otro para ajustar el guante a la mano de cada usuario calibrando los movimientos de cada dedo que haga la persona.
 
 ### Alcance
 **Incluye:**
-- [X]
-- [Y]
+Mano robótica:  
+- Mecanismo de comando de cada dedo individual con 2 GDL cada uno. (Falange 1 y falange 3).
+- Mecanismo de articulación de muñeca con 2 GDL. 
+- Software integrador para el control de los actuadores de manera individual. 
+- Secuencias pre-programadas de apertura-cierre acorde al software. 
+- Acople de la mano como herramienta de robots industriales. 
+Dispositivo de comando:  
+- Control de los actuadores, copiando movimientos del usuario mediante un guante sensorizado. 
+- Colocación ergonómica adaptable a una mano humana. 
 
-**No incluye (por ahora):**
-- [A]
-- [B]
+**No incluye:**
+- Mano robotica alimentada mediante batería
+- Dispositivo de traslación de la mano
+- Cámara para visualización del sector
 
 ### Estado del proyecto
 - **Madurez:** [idea / prototipo / MVP / validado]
