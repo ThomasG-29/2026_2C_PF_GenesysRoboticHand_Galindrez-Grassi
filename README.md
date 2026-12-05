@@ -6,7 +6,7 @@
 
 **Universidad Nacional de Lomas de Zamora · Facultad de Ingeniería**
 
-# Genesys
+# Genesys - Mano humanoide robótica
 ### Mano humanoide robótica de 15 grados de libertad controlada remotamente mediante un guante
 
 <br>
@@ -44,10 +44,6 @@
 4. [Arquitectura del sistema](#arquitectura)
 5. [Instrucciones de uso](#instrucciones)
 6. [Tecnologías utilizadas](#tecnologias)
-
-</td>
-<td valign="top">
-
 7. [Listado de componentes](#componentes)
 8. [Esquemáticos / Planos](#esquematicos)
 9. [Fotos / Videos](#multimedia)
