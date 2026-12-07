@@ -1,0 +1,31 @@
+# Se sincronizan con GitHub: Códigos, Documentación, Conexionados, Planos, Multimedia y Datasheets.
+# Todo lo demás (CAD, fotos/videos, OneNote, etc.) queda solo en OneDrive.
+/*
+!/.gitignore
+!/README.md
+!/Códigos/
+!/Documentación/
+!/Conexionados/
+!/Planos/
+!/Multimedia/
+!/Datasheets/
+
+# Códigos: por ahora solo el workspace y los programas finales del guante y la mano
+/Códigos/*
+!/Códigos/Codigos.code-workspace
+!/Códigos/5. Guante - ESP32-C3(Transmisor)/
+!/Códigos/5. Mano - ESP32(Receptor)/
+
+# Documentación que no se sube
+/Documentación/Imagenes para informe final/
+/Documentación/Informe_Técnico Marcos (NO SUBIR).pdf
+
+# Archivos de sistema y temporales de Office
+desktop.ini
+~$*
+
+# Instaladores (pesados, se bajan de la web de Fritzing)
+*.exe
+*.msi
+*.dmg
+*.AppImage
