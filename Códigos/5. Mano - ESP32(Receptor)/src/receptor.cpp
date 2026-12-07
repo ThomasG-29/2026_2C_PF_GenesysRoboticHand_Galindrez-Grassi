@@ -4,25 +4,25 @@
 // un servo por sensor (PCA9685) segun la calibracion (estirado -> doblado).
 // Cada sensor con su servo es un "canal" (1 a 16, ver SERVOS[]):
 //
-//   canal 1-5   flex 1 al 5               -> MG90S  S1 a S5   (PCA 0 a 4)
-//   canal 6-7   flex 6 y 7 (muneca)       -> DS3225 S11 y S12 (PCA 10 y 11) en DIFERENCIAL:
+//   canal 1-5   flex 1 al 5               -> F1 de cada dedo: pf1, if1, mf1, af1, mnf1 (PCA 4, 1, 7, 9, 11)
+//   canal 6-7   flex 6 y 7 (muneca)       -> 2 servos de 25 kg mcb y mcf (PCA 13 y 14) en DIFERENCIAL:
 //               canal 6 = adelante/atras, canal 7 = lateral (ver MUNECA DIFERENCIAL)
 //               flex 8 (costado del pulgar de la muneca) no tiene servo ni
 //               canal propio: se usa para la compensacion de muneca
-//   canal 8-11  pot. base (apertura)      -> MG92B  S13 a S16 (PCA 12 a 15)
+//   canal 8-11  pot. base (apertura)      -> F4: pf4 (MG90S), if4, (anular sin motor), mnf4 (PCA 5, 2, -, 12)
 //               pulgar, indice, anular, menique
-//   canal 12-15 pot. arriba (nudillo)     -> MG90S  S6, S7, S9, S10 (PCA 5, 6, 8, 9)
+//   canal 12-15 pot. arriba (nudillo)     -> F3: pf3, if3, af3, mnf3 (PCA 3, 0, 8, 10)
 //               pulgar, indice, anular, menique
-//   canal 16    pot. arriba medio (M2 C3) -> MG90S  S8 (PCA 7)
+//   canal 16    pot. arriba medio (M2 C3) -> F3 del medio: mf3 (PCA 6)
 //   El dedo medio no tiene apertura lateral: su potenciometro de la base no se usa.
-//   (segun Conexionados/Circuito_mano_robot)
+//   PCA 15 libre (sin pulso).
+//   Canales del PCA y codigos de falange IGUALES a "9. Mano - ESP32 Control_camara" y
+//   "8. Mano - ESP32 Prueba_15_servos" (2026-12-05).
 //
-// RANGOS: los de pulgar, indice, medio, anular y muneca son los calibrados con la mano
-// armada en "2. Mano - Servos_esp32_PCA" (prueba sin guante, 2026-11-15), con la MISMA
-// escala de pulso (600-2400 us los dedos, 500-2500 los DS3225).
-// MENIQUE (S5, S10, S16) agregado el 2026-11-16 con los rangos que dio la usuaria (sin probar).
-// La apertura del ANULAR (S15) todavia no se calibro: esta DESACTIVADA (sin pulso).
-// Para usarla, poner su canal del PCA en SERVOS[].
+// RANGOS (2026-12-05): los de Documentacion/Calibraciones/"Angulos de servos por dedos.xlsx",
+// medidos con la escala de pulso de la prueba de 15 servos (MG92B 500-2700 us, MG90S de la
+// apertura del pulgar 500-2660 us, servos de 25 kg de la muneca 500-2500 us).
+// La apertura del ANULAR no tiene motor: esta DESACTIVADA.
 //
 // MUNECA: flex 6 (adelante), flex 7 y flex 8 (los dos costados). Los tres se
 // arrastran entre si por como estan en el guante, asi que con la muneca
@@ -32,7 +32,7 @@
 //     y el otro baja (o no cambia), es costado.
 //   - adelante sale del flex 6, restandole lo que le sube por el costado.
 // El lateral (canal 7) va hacia los dos lados:
-//   muneca al menique -> anguloDoblado (120) | derecha -> anguloPlano (100) | al pulgar -> anguloOtroLado (76)
+//   muneca al menique -> anguloDoblado (120) | derecha -> anguloPlano (90) | al pulgar -> anguloOtroLado (76)
 // Si gira al reves, intercambiar esos dos angulos (a7 100 76 120).
 // Adelante (canal 6): derecha -> 90, adelante -> 110. El flex 6 solo mide hacia adelante:
 // hacia atras (70) la mano no va con el guante.
@@ -61,6 +61,9 @@
 //            Con la muneca compensada, c solo vuelve a tomar su centro.
 //   mp     : lo mismo que m pero PASO A PASO: cada postura se toma al enviar n (promedia 2 s)
 //   x      : quitar la compensacion de muneca (cada flex por separado)
+//   q1, q2 : acople pulgar -> muneca: q1 con el pulgar junto, q2 con el pulgar abierto al maximo (muneca
+//            quieta y derecha). Resta lo que abrir el pulgar le cambia a los flex 6, 7 y 8. q0 la quita
+//   u      : ver el acople muneca -> abducciones (se mide solo con m / mp); u0 lo quita
 //   o7     : tomar la resistencia actual del flex 7 como "otro lado"
 //            (solo flex bidireccionales)
 //   s      : mostrar la calibracion
@@ -111,23 +114,15 @@
 // =====================================================
 // SERVOS
 // =====================================================
-// Pulso para 0 y 180 grados de cada modelo (igual que Servomotores_mano_robot)
-#define MG90S_MIN_US  500
-#define MG90S_MAX_US  2400
-#define DS3225_MIN_US 500
+// Pulso para 0 y 180 grados de cada modelo: la escala de "8. Mano - ESP32 Prueba_15_servos"
+// (la misma de "9. Mano - ESP32 Control_camara"). Los angulos de SERVOS[] (planilla
+// "Angulos de servos por dedos") se midieron con esta escala: no cambiarla sin volver a medirlos.
+#define MG92B_MIN_US  500    // dedos (F1, F3, F4 salvo la apertura del pulgar)
+#define MG92B_MAX_US  2700
+#define MG90S_MIN_US  500    // apertura del pulgar (pf4)
+#define MG90S_MAX_US  2660
+#define DS3225_MIN_US 500    // muneca (servos de 25 kg)
 #define DS3225_MAX_US 2500
-// Servos de los dedos (flex S1-S5 y nudillos S6-S10): pulso ampliado para sacarles mas recorrido. El
-// servo gira mientras su potenciometro interno lo permita (~190-210 grados);
-// si en un extremo zumba o se descontrola, achicar estos valores.
-// (ya no se usa en los dedos calibrados: quedo para los servos desactivados)
-#define MG90S_DEDOS_MIN_US 400
-#define MG90S_DEDOS_MAX_US 2600
-#define MG92B_MIN_US  500
-#define MG92B_MAX_US  2500
-// Escala de la prueba de dedos ("2. Mano - Servos_esp32_PCA"): los angulos de SERVOS[] se
-// midieron con esta escala, asi que los dedos calibrados la usan (MG90S y MG92B)
-#define DEDOS_MIN_US  600
-#define DEDOS_MAX_US  2400
 
 // "canal" especial en SERVOS[]
 #define CANAL_MUNECA       253   // canales 6 y 7: los dos DS3225 en diferencial (ver escribirMuneca)
@@ -156,41 +151,45 @@ typedef struct {
 // Un "canal" = un sensor del guante que mueve un servo de la mano.
 // Los comandos usan el numero de canal (1 a 16): t3, a12 10 100, p9...
 //   1-7  : flex 1 a 7
-//   8-11 : potenciometros de la BASE (apertura lateral) -> MG92B S13 a S16
-//   12-15: potenciometros de ARRIBA (flexion del nudillo) -> MG90S S6, S7, S9, S10
-//   16   : potenciometro de ARRIBA del dedo medio -> MG90S S8 (canal 7 del PCA9685)
+//   8-11 : potenciometros de la BASE (apertura lateral, F4) -> pf4, if4, (anular sin motor), mnf4
+//   12-15: potenciometros de ARRIBA (flexion del nudillo, F3) -> pf3, if3, af3, mnf3
+//   16   : potenciometro de ARRIBA del dedo medio -> mf3 (canal 6 del PCA9685)
 // El dedo medio no tiene apertura lateral (casi no se mueve): su potenciometro
 // de la base no se usa.
 //
-// Rangos calibrados con la mano armada (prueba "2. Mano - Servos_esp32_PCA", 2026-11-15).
-// Dedos: estirado = minimo = HOME, doblado = maximo.
-//   Pulgar: Flex 1 0-180 | nudillo 0-180 (+ compensacion, ver COMPENSACION DEL PULGAR) | apertura 11-110
-//   Indice: Flex 2 0-180 | nudillo 0-90 | lateral 0-120 (0 con los dedos juntos/estirados)
-//   Medio:  Flex 3 0-180 | nudillo 0-80
-//   Anular: Flex 4 0-180 | nudillo 0-80
-//   Menique: Flex 5 0-180 | nudillo 0-80 | lateral 0-180 (0 con los dedos juntos, sentido sin verificar)
-//   Muneca: adelante 90 (derecha) -> 110 | lateral 100 (centro) -> 120 menique / 76 pulgar
-// Si un servo de apertura va para el lado contrario al del guante, intercambiar sus angulos
-// con a (ej: a9 120 0) y despues pasarlo aca.
+// Rangos de la planilla Documentacion/Calibraciones/"Angulos de servos por dedos.xlsx"
+// (2026-12-05). Estirado = HOME, doblado = el otro extremo de la planilla.
+//   Pulgar:  F1 0-140 | F3 nudillo 30-115 (HOME 30) | F4 apertura 25-95 (HOME 25; la planilla dice 0, en 15 chocaba con la palma)
+//   Indice:  F1 0-160 | F3 nudillo 0-90 | F4 lateral: dedos juntos 90 -> separado 0 (abduccion hacia 0)
+//   Medio:   F1 0-140 | F3 nudillo 0-90
+//   Anular:  F1 0-130 | F3 nudillo 0-85
+//   Menique: F1 0-130 | F3 nudillo 0-90 | F4 lateral: dedos juntos 90 -> separado 150 (abduccion hacia 150)
+//   Muneca:  adelante 90 (derecha) -> 110 (atras 70) | lateral 90 (centro; antes 100, cambiado 2026-12-05: con 100 la mano recta quedaba de costado) -> 120 menique / 76 pulgar
+// Sentido de los laterales dicho por la usuaria (2026-12-05): if4 hacia 0 = abduccion (se aleja
+// del medio), mnf4 hacia 150 = abduccion. La aduccion (pasar de 90 hacia el otro lado) no se usa.
+// ESTIRADO / HOME de los dedos que en la planilla van a 0 (F1 de cada dedo y nudillos de indice,
+// medio, anular y menique). 2026-12-06: en 0 (500 us) algunos servos se movian solos en HOME
+// (borde del servo o tope del tendon): se prueba con 5 (~560 us). Volver a 0 si no cambia nada.
+#define ESTIRADO_DEDOS 5
 #define CANT_CANALES 16
 //                          sensor                    PCA                pulso                         estirado doblado otro lado   HOME
 ServoDedo SERVOS[CANT_CANALES] = {
-  {"S1 MG90S",   "F1",   SENSOR_FLEX, 0,              0,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 1 flex 1 (pulgar)
-  {"S2 MG90S",   "F2",   SENSOR_FLEX, 1,              1,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 2 flex 2 (indice)
-  {"S3 MG90S",   "F3",   SENSOR_FLEX, 2,              2,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 3 flex 3 (medio)
-  {"S4 MG90S",   "F4",   SENSOR_FLEX, 3,              3,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 4 flex 4 (anular)
-  {"S5 MG90S",   "F5",   SENSOR_FLEX, 4,              4,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 5 flex 5 (menique)
-  {"S11+S12",    "F6",   SENSOR_FLEX, 5,              CANAL_MUNECA,      DS3225_MIN_US, DS3225_MAX_US,  90, 110, SIN_OTRO_LADO,  90},  // 6 flex 6: muneca adelante
-  {"S11+S12",    "F7",   SENSOR_FLEX, 6,              CANAL_MUNECA,      DS3225_MIN_US, DS3225_MAX_US, 100, 120, 76,            100},  // 7 flex 7: muneca lateral
-  {"S13 MG92B",  "Bpul", SENSOR_POT,  POT_BASE + 0,   12,                DEDOS_MIN_US, DEDOS_MAX_US,    11, 110, SIN_OTRO_LADO,  11},  // 8 apertura pulgar
-  {"S14 MG92B",  "Bind", SENSOR_POT,  POT_BASE + 1,   13,                DEDOS_MIN_US, DEDOS_MAX_US,     0, 120, SIN_OTRO_LADO,   0},  // 9 lateral indice
-  {"S15 MG92B",  "Banu", SENSOR_POT,  POT_BASE + 3,   SERVO_DESACTIVADO, MG92B_MIN_US, MG92B_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 10 apertura anular PCA 14: sin calibrar
-  {"S16 MG92B",  "Bmen", SENSOR_POT,  POT_BASE + 4,   15,                DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 11 lateral menique (0 = dedos juntos, SIN verificar el sentido)
-  {"S6 MG90S",   "Apul", SENSOR_POT,  POT_ARRIBA + 0, 5,                 DEDOS_MIN_US, DEDOS_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 12 nudillo pulgar
-  {"S7 MG90S",   "Aind", SENSOR_POT,  POT_ARRIBA + 1, 6,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  90, SIN_OTRO_LADO,   0},  // 13 nudillo indice
-  {"S9 MG90S",   "Aanu", SENSOR_POT,  POT_ARRIBA + 3, 8,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  80, SIN_OTRO_LADO,   0},  // 14 nudillo anular
-  {"S10 MG90S",  "Amen", SENSOR_POT,  POT_ARRIBA + 4, 9,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  80, SIN_OTRO_LADO,   0},  // 15 nudillo menique
-  {"S8 MG90S",   "Amed", SENSOR_POT,  POT_ARRIBA + 2, 7,                 DEDOS_MIN_US, DEDOS_MAX_US,     0,  80, SIN_OTRO_LADO,   0},  // 16 nudillo medio (M2 C3)
+  {"pf1 MG92B",  "F1",   SENSOR_FLEX, 0,              4,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS, 140, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 1 flex 1: pulgar F1
+  {"if1 MG92B",  "F2",   SENSOR_FLEX, 1,              1,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS, 160, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 2 flex 2: indice F1
+  {"mf1 MG92B",  "F3",   SENSOR_FLEX, 2,              7,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS, 140, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 3 flex 3: medio F1
+  {"af1 MG92B",  "F4",   SENSOR_FLEX, 3,              9,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS, 130, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 4 flex 4: anular F1
+  {"mnf1 MG92B", "F5",   SENSOR_FLEX, 4,              11,                MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS, 130, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 5 flex 5: menique F1
+  {"mcb+mcf",    "F6",   SENSOR_FLEX, 5,              CANAL_MUNECA,      DS3225_MIN_US, DS3225_MAX_US,  90, 110, SIN_OTRO_LADO,  90},  // 6 flex 6: muneca adelante
+  {"mcb+mcf",    "F7",   SENSOR_FLEX, 6,              CANAL_MUNECA,      DS3225_MIN_US, DS3225_MAX_US,  90, 120, 76,             90},  // 7 flex 7: muneca lateral
+  {"pf4 MG90S",  "Bpul", SENSOR_POT,  POT_BASE + 0,   5,                 MG90S_MIN_US, MG90S_MAX_US,    25,  95, SIN_OTRO_LADO,  25},  // 8 pulgar F4 (apertura). 2026-12-06: 15 -> 25 (en 15 chocaba con la palma)
+  {"if4 MG92B",  "Bind", SENSOR_POT,  POT_BASE + 1,   2,                 MG92B_MIN_US, MG92B_MAX_US,    90,   0, SIN_OTRO_LADO,  90},  // 9 indice F4 (lateral): hacia 0 = abduccion
+  {"anular F4",  "Banu", SENSOR_POT,  POT_BASE + 3,   SERVO_DESACTIVADO, MG92B_MIN_US, MG92B_MAX_US,     0, 180, SIN_OTRO_LADO,   0},  // 10 apertura anular: sin motor
+  {"mnf4 MG92B", "Bmen", SENSOR_POT,  POT_BASE + 4,   12,                MG92B_MIN_US, MG92B_MAX_US,    90, 150, SIN_OTRO_LADO,  90},  // 11 menique F4 (lateral): hacia 150 = abduccion
+  {"pf3 MG92B",  "Apul", SENSOR_POT,  POT_ARRIBA + 0, 3,                 MG92B_MIN_US, MG92B_MAX_US,    30, 115, SIN_OTRO_LADO,  30},  // 12 pulgar F3 (nudillo)
+  {"if3 MG92B",  "Aind", SENSOR_POT,  POT_ARRIBA + 1, 0,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS,  90, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 13 indice F3 (nudillo)
+  {"af3 MG92B",  "Aanu", SENSOR_POT,  POT_ARRIBA + 3, 8,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS,  85, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 14 anular F3 (nudillo)
+  {"mnf3 MG92B", "Amen", SENSOR_POT,  POT_ARRIBA + 4, 10,                MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS,  90, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 15 menique F3 (nudillo)
+  {"mf3 MG92B",  "Amed", SENSOR_POT,  POT_ARRIBA + 2, 6,                 MG92B_MIN_US, MG92B_MAX_US, ESTIRADO_DEDOS,  90, SIN_OTRO_LADO, ESTIRADO_DEDOS},  // 16 medio F3 (nudillo, M2 C3)
 };
 // Indices en SERVOS[] usados por la compensacion del pulgar
 #define CANAL_FLEX_PULGAR     0    // canal 1
@@ -198,15 +197,16 @@ ServoDedo SERVOS[CANT_CANALES] = {
 #define CANAL_NUDILLO_PULGAR  11   // canal 12
 
 // =====================================================
-// MUNECA DIFERENCIAL (2 DS3225: A = S11 en PCA 10, B = S12 en PCA 11)
+// MUNECA DIFERENCIAL (2 servos de 25 kg: A = mcb en PCA 13, B = mcf en PCA 14;
+// misma mezcla que el programa de la camara: mcb = centro + P + L, mcf = centro - P + L)
 // =====================================================
 // Misma convencion que la prueba y que "Arduino prueba colo/prueba_diferencial_muneca":
 //   adelante/atras (canal 6, angulo P): los dos giran lo mismo en sentido INVERSO
 //   lateral (canal 7, angulo L):        los dos giran lo mismo en el MISMO sentido
 //   A = 90 + (P - 90) + (L - 90)     B = 90 - (P - 90) + (L - 90)
-// HOME: P = 90, L = 100 (el cero del lateral es 100) -> los dos servos en 100.
-#define CANAL_PCA_MUNECA_A 10
-#define CANAL_PCA_MUNECA_B 11
+// HOME: P = 90, L = 90 -> los dos servos en 90 (mano recta, igual que el programa de la camara).
+#define CANAL_PCA_MUNECA_A 13   // mcb
+#define CANAL_PCA_MUNECA_B 14   // mcf
 #define CENTRO_MUNECA      90
 #define INVERTIR_ADELANTE  false   // true si adelante/atras va al reves
 #define INVERTIR_LATERAL   false   // true si el lateral va al reves
@@ -225,7 +225,10 @@ ServoDedo SERVOS[CANT_CANALES] = {
 // palma antes de que la apertura lo saque). Se aplica en el mismo momento que se mueve la apertura.
 // K se calibra con g en la prueba "2. Mano - Servos_esp32_PCA" y se guarda en la memoria (NVS
 // "mano", "kPulgar2"): este receptor lee el mismo valor. Comando k para verlo o cambiarlo.
-#define APERTURA_PULGAR_MIN   11.0f
+// DESACTIVADA desde 2026-12-05: con la mano nueva ningun motor interfiere con otro (igual que
+// en "9. Mano - ESP32 Control_camara"). Para volver a usarla, poner COMPENSAR_PULGAR en true.
+#define COMPENSAR_PULGAR      false
+#define APERTURA_PULGAR_MIN   15.0f
 #define ZONA_SIN_COMPENSACION 30.0f
 #define K_PULGAR_INICIAL      0.43f   // si nunca se calibro: +30 gr de nudillo con la apertura en 110
 #define K_PULGAR_MAXIMO       2.0f
@@ -239,7 +242,27 @@ float kPulgar = K_PULGAR_INICIAL;
 // Valor inicial (si nunca se cambio): indice, medio y anular (flex y potenciometros).
 #define GANANCIA_DEDOS   1.43f
 #define GANANCIA_MAXIMA  4.0f
-const uint8_t CANALES_CON_GANANCIA[] = {2, 3, 4, 9, 13, 14, 16};   // numeros de canal (1 a 16)
+const uint8_t CANALES_CON_GANANCIA[] = {2, 3, 4, 13, 14, 16};   // numeros de canal (1 a 16)
+// ABDUCCION (2026-12-06): con el guante puesto los potes de la base cambian poco al separar los
+// dedos (pulgar ~4700, indice ~3400, menique ~1900 cuentas) y el servo casi no se movia.
+// pf4 e if4 llegan al maximo con el 50% de la separacion calibrada, mnf4 con el 40%.
+const struct { uint8_t canal; float ganancia; } GANANCIA_ABDUCCION[] = {
+  {8, 2.0f},    // Bpul -> pf4 (apertura del pulgar)
+  {9, 2.0f},    // Bind -> if4
+  {11, 2.5f},   // Bmen -> mnf4
+};
+// Zona muerta junto al estirado de las abducciones (2026-12-06): los potes de la base se corren
+// unas 400-900 cuentas con la mano quieta y, con la ganancia, pf4 quedaba medio abierto (37-58 en
+// vez de 15) haciendo fuerza. El servo no se mueve hasta pasar este % de la separacion calibrada
+// (despues se aplica la ganancia: con 0.25 y x2 llega al maximo con el 62%).
+#define ZONA_ABDUCCION 0.25f
+bool esAbduccion(int i) {
+  for (const auto &g : GANANCIA_ABDUCCION) if (g.canal - 1 == i) return true;
+  return false;
+}
+// Nombre en la memoria (NVS). Se cambio de "ganancia" a "ganancia2" el 2026-12-06 para que las
+// ganancias nuevas de la abduccion se apliquen aunque ya hubiera valores guardados.
+#define NVS_GANANCIA "ganancia2"
 float ganancia[CANT_CANALES];
 
 #define R_FIJA_GUANTE 10000.0f    // divisor de cada flex en el guante (10k arriba, flex abajo)
@@ -376,7 +399,7 @@ float aplicarHisteresis(float anterior, float medido, float banda) {
 #define CAL_CERRADA_COMPLETA_MS 6000   // calibracion completa (boton del guante): solo cerrar la
                                        // mano, la muneca se calibra despues con sus posturas
 #define CAL_SEPARAR_MS 6000    // tiempo para abrir y separar los dedos
-#define RANGO_MINIMO   150     // ohms: si un flex cambia menos, no se calibra
+#define RANGO_MINIMO   100     // ohms: si un flex cambia menos, no se calibra (2026-12-06: 150 -> 100, con el guante puesto F4 cambia ~150)
                                // (con el guante puesto el pulgar y el anular cambian ~250)
 #define RANGO_MINIMO_POT 300   // cuentas (~37 mV, ~3 grados del potenciometro)
 // Limites de lectura del potenciometro (modo ajuste, comando w)
@@ -419,8 +442,8 @@ float aplicarHisteresis(float anterior, float medido, float banda) {
 //      cuanto (0 a 1).
 //   2) ADELANTE, con el flex 6, restandole lo que sube por ese costado
 //      (medido en la calibracion): un costado puro NO mueve el servo de adelante.
-#define FLEX_MUNECA_ADELANTE 5   // flex 6 (indice 5): adelante (canal 6, diferencial S11+S12)
-#define FLEX_MUNECA_LATERAL  6   // flex 7 (indice 6): costado (canal 7, diferencial S11+S12)
+#define FLEX_MUNECA_ADELANTE 5   // flex 6 (indice 5): adelante (canal 6, diferencial mcb+mcf)
+#define FLEX_MUNECA_LATERAL  6   // flex 7 (indice 6): costado (canal 7, diferencial mcb+mcf)
 #define FLEX_MUNECA_PULGAR   7   // flex 8 (indice 7): costado del pulgar, sin servo propio
 // Los tres flex de la muneca, en el orden de los arreglos de la compensacion
 const uint8_t FLEX_MUNECA[3] = {FLEX_MUNECA_ADELANTE, FLEX_MUNECA_LATERAL, FLEX_MUNECA_PULGAR};
@@ -430,8 +453,11 @@ enum { M6, M7, M8 };
 // esto (entre los dos) y distinto que hacia adelante: SEPARACION_MINIMA = 0
 // seria igual que adelante, 1 = totalmente distinto (por ejemplo, adelante los
 // dos suben igual y hacia el costado uno sube y el otro baja lo mismo)
-#define RANGO_MINIMO_COSTADO 150      // ohms
-#define SEPARACION_MINIMA    0.30f
+#define RANGO_MINIMO_COSTADO 100      // ohms (2026-12-05: 150 -> 100, en la carcasa el menique dio 137)
+#define SEPARACION_MINIMA    0.20f    // 2026-12-05: 0.30 -> 0.20 (el pulgar dio 30.4%, justo en el limite)
+// Cambio minimo del flex 6 hacia adelante para aceptar la calibracion (2026-12-05: 300 -> 150;
+// en la carcasa el flex 6 recorre ~225 ohm, bastante mas que su ruido de ~15)
+#define RANGO_MINIMO_ADELANTE 150     // ohms
 // Si hacia adelante los flex 7 y 8 casi no cambian, se toma que adelante
 // los mueve igual (cualquier cambio igual en los dos no es costado)
 
@@ -440,7 +466,7 @@ enum { M6, M7, M8 };
 // iba hacia adelante con el guante -> zona mas chica y GANANCIA: llega a 110 con
 // ZONA + (1 - ZONA) / GANANCIA del doblez calibrado (0.10 y 1.6 -> ~66%, unos 245 ohm)
 #define ZONA_CENTRO_ADELANTE 0.10f
-#define GANANCIA_ADELANTE    1.6f
+#define GANANCIA_ADELANTE    3.0f   // 2026-12-05: 1.6 -> 3.0 (llega a 110 con el 40% del doblez calibrado; antes 66%)
 // Zona muerta del costado (fraccion del recorrido de la calibracion). Despues
 // de doblarse, el flex 7 tarda unos segundos en volver a su valor, y cerrar el
 // puno tira de los flex 7 y 8: con la muneca derecha eso da hasta ~40% de
@@ -595,7 +621,7 @@ void escribirPulso(uint8_t canalPCA, uint16_t minUs, uint16_t maxUs, float angul
 }
 
 // Muneca: angulos de los dos DS3225 a partir de adelante (P) y lateral (L)
-float anguloMunecaA = 100, anguloMunecaB = 100;   // ultimo enviado (para s)
+float anguloMunecaA = 90, anguloMunecaB = 90;   // ultimo enviado (para s)
 void calcularServosMuneca(float adelante, float lateral, float &a, float &b) {
   float x = adelante - CENTRO_MUNECA, y = lateral - CENTRO_MUNECA;
   if (INVERTIR_ADELANTE) x = -x;
@@ -621,6 +647,7 @@ void escribirMuneca(int i, float angulo) {
 
 // Grados que se suman al servo del nudillo del pulgar con la apertura en ese angulo
 float compensacionPulgar(float apertura) {
+  if (!COMPENSAR_PULGAR) return 0;
   return kPulgar * max(apertura - APERTURA_PULGAR_MIN - ZONA_SIN_COMPENSACION, 0.0f);
 }
 
@@ -653,7 +680,7 @@ bool salidaUsada(int canalPCA) {
 const char *textoPCA(int i) {
   static char txt[8];
   uint8_t c = SERVOS[i].canal;
-  if (c == CANAL_MUNECA) snprintf(txt, sizeof(txt), "10+11");
+  if (c == CANAL_MUNECA) snprintf(txt, sizeof(txt), "%d+%d", CANAL_PCA_MUNECA_A, CANAL_PCA_MUNECA_B);
   else if (c == SERVO_DESACTIVADO) snprintf(txt, sizeof(txt), "--");
   else snprintf(txt, sizeof(txt), "%d", c);
   return txt;
@@ -967,6 +994,7 @@ float calcularAngulo(int i, float r) {
     t = aplicarZonaCentro(constrain(t, 0.0f, 1.0f));
   }
 
+  if (esAbduccion(i)) t = aplicarZonaCentro(t, ZONA_ABDUCCION);   // corrimientos chicos del pote: quieto
   if (!esBidireccional(i)) t *= ganancia[i];   // sensibilidad (comando g)
   t = constrain(t, 0.0f, 1.0f);
   return s.anguloPlano + t * (s.anguloDoblado - s.anguloPlano);
@@ -1026,6 +1054,161 @@ void posturaMuneca(const float x[3], float &f, float &s) {
   }
   // 2) Adelante, con el flex 6 sin lo que le sube por el costado
   f = (x[M6] - arrastre6) / muneca.cambio[POSTURA_ADELANTE][M6];
+}
+
+// =====================================================
+// ACOPLE PULGAR -> MUNECA (2026-12-06)
+// =====================================================
+// Abrir el pulgar (abduccion, pote Bpul) tira del guante y cambia los flex de la muneca (sobre
+// todo el 8): la mano movia el pulgar y a la vez la muneca hacia el lado del pulgar. Se mide
+// cuanto cambian R6, R7 y R8 por cada cuenta de Bpul, con la muneca quieta y derecha:
+//   q1 = pulgar junto | q2 = pulgar abierto al maximo   (cada uno promedia ACOPLE_TOMA_MS)
+// y antes de calcular la muneca se resta:
+//   R corregida = R - coef x (Bpul - Bpul estirado)   (solo hacia el lado de abrir el pulgar)
+// q0 la quita, q la muestra. Se guarda en la memoria ("acoplePul" / "acoplePulOk").
+#define ACOPLE_TOMA_MS      2000
+#define ACOPLE_MIN_CUENTAS  800    // Bpul tiene que cambiar al menos esto entre q1 y q2
+struct AcoplePulgar { float coef[3]; };
+AcoplePulgar acoplePulgar = {{0, 0, 0}};
+bool acoplePulgarOk = false;
+int acopleToma = 0;                // toma en curso: 1 = pulgar junto, 2 = pulgar abierto
+uint32_t acopleTomaInicio = 0;
+double acopleSumaR[3], acopleSumaB;
+uint32_t acopleCant = 0;
+float acopleR1[3], acopleB1;
+bool acopleTieneQ1 = false;
+
+// Cuanto esta abierto el pulgar respecto de su estirado (0 hacia la palma o sin calibrar)
+float desvioAperturaPulgar(float bpul) {
+  const int i = CANAL_APERTURA_PULGAR;
+  float d = bpul - (float)rPlano[i];
+  float sentido = (float)rDoblado[i] - (float)rPlano[i];
+  if (sentido == 0 || d * sentido <= 0) return 0;
+  return d;
+}
+
+void corregirAcoplePulgar(const float r[3], float out[3], float bpul) {
+  float d = acoplePulgarOk ? desvioAperturaPulgar(bpul) : 0;
+  for (int k = 0; k < 3; k++) out[k] = r[k] - acoplePulgar.coef[k] * d;
+}
+
+void imprimirAcoplePulgar() {
+  if (!acoplePulgarOk) {
+    Serial.println(">>> Acople pulgar -> muneca: SIN compensar (q1 pulgar junto, q2 pulgar abierto, muneca quieta)");
+    return;
+  }
+  float b = (float)rDoblado[CANAL_APERTURA_PULGAR] - (float)rPlano[CANAL_APERTURA_PULGAR];
+  Serial.printf(">>> Acople pulgar -> muneca: con el pulgar abierto del todo se resta R6 %+.0f  R7 %+.0f  R8 %+.0f"
+                " (q0 = quitar)\n", acoplePulgar.coef[0] * b, acoplePulgar.coef[1] * b, acoplePulgar.coef[2] * b);
+}
+
+// Se llama desde loop(): termina la toma de q1 / q2
+void revisarTomaAcople() {
+  if (!acopleToma || millis() - acopleTomaInicio < ACOPLE_TOMA_MS) return;
+  int toma = acopleToma;
+  acopleToma = 0;
+  if (acopleCant < 5) { Serial.println(">>> ACOPLE PULGAR: no llegaron datos del guante"); return; }
+  float R[3], B = acopleSumaB / acopleCant;
+  for (int k = 0; k < 3; k++) R[k] = acopleSumaR[k] / acopleCant;
+  if (toma == 1) {
+    for (int k = 0; k < 3; k++) acopleR1[k] = R[k];
+    acopleB1 = B;
+    acopleTieneQ1 = true;
+    Serial.printf(">>> ACOPLE PULGAR: pulgar junto tomado (Bpul %.0f | R6 %.0f R7 %.0f R8 %.0f)."
+                  " Ahora abrir el pulgar al maximo, muneca quieta, y q2\n", B, R[0], R[1], R[2]);
+    return;
+  }
+  if (!acopleTieneQ1) { Serial.println(">>> ACOPLE PULGAR: primero q1 (pulgar junto)"); return; }
+  float dB = B - acopleB1;
+  Serial.printf(">>> ACOPLE PULGAR: Bpul %+.0f | R6 %+.0f  R7 %+.0f  R8 %+.0f\n", dB, R[0] - acopleR1[0],
+                R[1] - acopleR1[1], R[2] - acopleR1[2]);
+  if (fabsf(dB) < ACOPLE_MIN_CUENTAS) {
+    Serial.printf(">>> El pulgar casi no se movio (Bpul %+.0f, hace falta %d): no se guarda\n", dB, ACOPLE_MIN_CUENTAS);
+    return;
+  }
+  float sentido = (float)rDoblado[CANAL_APERTURA_PULGAR] - (float)rPlano[CANAL_APERTURA_PULGAR];
+  if (dB * sentido <= 0) {
+    Serial.println(">>> Bpul se movio al reves que al abrir el pulgar en la calibracion: no se guarda (repetir q1 y q2)");
+    return;
+  }
+  for (int k = 0; k < 3; k++) acoplePulgar.coef[k] = (R[k] - acopleR1[k]) / dB;
+  acoplePulgarOk = true;
+  memoria.putBytes("acoplePul", &acoplePulgar, sizeof(acoplePulgar));
+  memoria.putBool("acoplePulOk", true);
+  Serial.println(">>> ACOPLE PULGAR: guardado");
+  imprimirAcoplePulgar();
+}
+
+void cargarAcoplePulgar() {
+  if (memoria.getBool("acoplePulOk", false) && memoria.isKey("acoplePul") &&
+      memoria.getBytesLength("acoplePul") == sizeof(acoplePulgar)) {
+    memoria.getBytes("acoplePul", &acoplePulgar, sizeof(acoplePulgar));
+    acoplePulgarOk = true;
+  }
+}
+
+// =====================================================
+// ACOPLE MUNECA -> ABDUCCIONES (2026-12-06)
+// =====================================================
+// Al reves que el anterior: mover la muneca tira del guante y mueve los potes de la base
+// (sobre todo el del pulgar: la mano abria el pulgar al mover solo la muneca). En la
+// calibracion de muneca (m / mp) se mide tambien cuanto cambian esos potes en cada postura
+// (adelante, menique, pulgar) y al seguir al guante se resta segun la postura de la muneca:
+//   pote corregido = pote - (f x cambio adelante + |s| x cambio del costado)
+// (f = cuanto va hacia adelante, s = costado, 1 = como en la calibracion). u0 la quita, u la muestra.
+// Se guarda en la memoria ("acopleMun" / "acopleMunOk").
+const uint8_t CANALES_ACOPLE_MUNECA[] = {8, 9, 11};   // Bpul, Bind, Bmen (numero de canal)
+#define CANT_ACOPLE_MUNECA 3
+#define J_ACOPLE_BPUL      0                           // posicion de Bpul en la lista
+struct AcopleMuneca { float cambio[CANT_POSTURAS][CANT_ACOPLE_MUNECA]; };   // cuentas del ADS
+AcopleMuneca acopleMuneca = {};
+bool acopleMunecaOk = false;
+float munSumaPot[CANT_POSTURAS][CANT_ACOPLE_MUNECA];
+
+int indiceAcopleMuneca(int i) {
+  for (int j = 0; j < CANT_ACOPLE_MUNECA; j++) if (CANALES_ACOPLE_MUNECA[j] - 1 == i) return j;
+  return -1;
+}
+
+// Postura de la muneca (f adelante, s costado) a partir de R6/R7/R8
+void posturaDesde(const float r[3], float &f, float &s) {
+  float x[3];
+  for (int k = 0; k < 3; k++) x[k] = r[k] - muneca.centro[k];
+  posturaMuneca(x, f, s);
+  f = constrain(f, 0.0f, 1.2f);
+  s = constrain(s, -1.2f, 1.2f);
+}
+
+// Cuanto le cambia la muneca (postura f, s) al pote j de la lista
+float arrastreMuneca(int j, float f, float s) {
+  if (!acopleMunecaOk || !munecaCalibrada || j < 0) return 0;
+  float a = f * acopleMuneca.cambio[POSTURA_ADELANTE][j];
+  if (s > 0) a += s * acopleMuneca.cambio[POSTURA_MENIQUE][j];
+  else if (s < 0) a += -s * acopleMuneca.cambio[POSTURA_PULGAR][j];
+  return a;
+}
+
+void imprimirAcopleMuneca() {
+  if (!acopleMunecaOk) {
+    Serial.println(">>> Acople muneca -> abducciones: SIN compensar (se mide con la calibracion de muneca m / mp)");
+    return;
+  }
+  Serial.println(">>> Acople muneca -> abducciones (cuentas que se restan con la muneca al maximo; u0 = quitar):");
+  const char *nombres[] = {"", "adelante", "menique", "pulgar"};
+  for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++) {
+    Serial.printf(">>>   %-9s", nombres[k]);
+    for (int j = 0; j < CANT_ACOPLE_MUNECA; j++)
+      Serial.printf("  %s %+6.0f", SERVOS[CANALES_ACOPLE_MUNECA[j] - 1].etiqueta, acopleMuneca.cambio[k][j]);
+    Serial.println();
+  }
+}
+
+void cargarAcopleMuneca() {
+  if (memoria.getBool("acopleMunOk", false) && memoria.isKey("acopleMun") &&
+      memoria.getBytesLength("acopleMun") == sizeof(acopleMuneca)) {
+    memoria.getBytes("acopleMun", &acopleMuneca, sizeof(acopleMuneca));
+    acopleMunecaOk = true;
+  }
 }
 
 // Muneca compensada: angulos del servo de adelante y del lateral a partir de
@@ -1181,6 +1364,8 @@ void cargarCalibracion() {
   }
   Serial.println(ok ? "Calibracion cargada de la memoria." : "Sin calibracion guardada: valores por defecto.");
 
+  cargarAcoplePulgar();
+  cargarAcopleMuneca();
   if (memoria.getBool("munecaOk", false) && memoria.isKey("muneca") &&
       memoria.getBytesLength("muneca") == sizeof(muneca)) {
     memoria.getBytes("muneca", &muneca, sizeof(muneca));
@@ -1213,10 +1398,11 @@ void imprimirMuneca() {
 
 void cargarGanancia() {
   for (int i = 0; i < CANT_CANALES; i++) ganancia[i] = 1.0f;
-  if (memoria.isKey("ganancia") && memoria.getBytesLength("ganancia") == sizeof(ganancia)) {
-    memoria.getBytes("ganancia", ganancia, sizeof(ganancia));
+  if (memoria.isKey(NVS_GANANCIA) && memoria.getBytesLength(NVS_GANANCIA) == sizeof(ganancia)) {
+    memoria.getBytes(NVS_GANANCIA, ganancia, sizeof(ganancia));
   } else {
     for (uint8_t c : CANALES_CON_GANANCIA) ganancia[c - 1] = GANANCIA_DEDOS;
+    for (const auto &g : GANANCIA_ABDUCCION) ganancia[g.canal - 1] = g.ganancia;
   }
 }
 
@@ -1232,8 +1418,12 @@ void imprimirGanancia() {
 }
 
 void imprimirCompensacionPulgar() {
-  Serial.printf(">>> Compensacion del pulgar: K = %.3f (desde la apertura en %.0f; en 110 el nudillo se corre +%.0f)\n",
-                kPulgar, APERTURA_PULGAR_MIN + ZONA_SIN_COMPENSACION, compensacionPulgar(110));
+  if (!COMPENSAR_PULGAR) {
+    Serial.println(">>> Compensacion del pulgar: DESACTIVADA (COMPENSAR_PULGAR = false)");
+    return;
+  }
+  Serial.printf(">>> Compensacion del pulgar: K = %.3f (desde la apertura en %.0f; en 95 el nudillo se corre +%.0f)\n",
+                kPulgar, APERTURA_PULGAR_MIN + ZONA_SIN_COMPENSACION, compensacionPulgar(95));
 }
 
 void imprimirCalibracion() {
@@ -1252,7 +1442,9 @@ void imprimirCalibracion() {
     Serial.println();
   }
   imprimirMuneca();
-  Serial.printf(">>> Muneca diferencial: A (S11, PCA %d) = %.0f, B (S12, PCA %d) = %.0f (limite %d-%d)\n",
+  imprimirAcoplePulgar();
+  imprimirAcopleMuneca();
+  Serial.printf(">>> Muneca diferencial: A (mcb, PCA %d) = %.0f, B (mcf, PCA %d) = %.0f (limite %d-%d)\n",
                 CANAL_PCA_MUNECA_A, anguloMunecaA, CANAL_PCA_MUNECA_B, anguloMunecaB, LIMITE_MUNECA_MIN,
                 LIMITE_MUNECA_MAX);
   imprimirCompensacionPulgar();
@@ -1446,6 +1638,7 @@ void iniciarCalibracionMuneca(bool pasoAPaso) {
   if (!hayDatos || calibrandoInicio) { Serial.println(">>> Sin datos del guante: no se puede calibrar"); return; }
   for (int k = 0; k < CANT_POSTURAS; k++) {
     for (int j = 0; j < 3; j++) munSuma[k][j] = 0;
+    for (int j = 0; j < CANT_ACOPLE_MUNECA; j++) munSumaPot[k][j] = 0;
     munCant[k] = 0;
   }
   faseMuneca = 0;
@@ -1475,6 +1668,7 @@ void juntarDatosMuneca(const PaqueteGuante &p) {
   if (munecaPasoAPaso ? !munTomando : millis() - calInicio < CAL_DESCARTE_MS) return;
   uint8_t k = FASES_MUNECA[faseMuneca].postura;
   for (int j = 0; j < 3; j++) munSuma[k][j] += lecturaFlex(p.resistencia[FLEX_MUNECA[j]]);
+  for (int j = 0; j < CANT_ACOPLE_MUNECA; j++) munSumaPot[k][j] += valorCanal(p, CANALES_ACOPLE_MUNECA[j] - 1);
   munCant[k]++;
 }
 
@@ -1504,7 +1698,7 @@ void terminarCalibracionMuneca() {
     for (int j = 0; j < 3; j++) nueva.cambio[k][j] *= 1.0f - MARGEN_DOBLADO;
 
   // Adelante tiene que mover bien el flex 6
-  if (nueva.cambio[POSTURA_ADELANTE][M6] < 2 * RANGO_MINIMO) {
+  if (nueva.cambio[POSTURA_ADELANTE][M6] < RANGO_MINIMO_ADELANTE) {
     Serial.printf(">>> El flex 6 casi no cambio hacia adelante (%+.0f ohm): calibracion cancelada\n",
                   nueva.cambio[POSTURA_ADELANTE][M6]);
     return;
@@ -1546,6 +1740,13 @@ void terminarCalibracionMuneca() {
   munecaCalibrada = true;
   guardarMuneca();
   Serial.println(">>> Calibracion de muneca terminada y guardada.");
+  // Acople muneca -> abducciones: cuanto cambio cada pote de la base en cada postura
+  for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++)
+    for (int j = 0; j < CANT_ACOPLE_MUNECA; j++)
+      acopleMuneca.cambio[k][j] = munSumaPot[k][j] / munCant[k] - munSumaPot[POSTURA_CENTRO][j] / munCant[POSTURA_CENTRO];
+  acopleMunecaOk = true;
+  memoria.putBytes("acopleMun", &acopleMuneca, sizeof(acopleMuneca));
+  memoria.putBool("acopleMunOk", true);
   imprimirCalibracion();
   imprimirEncabezado();
 }
@@ -1721,6 +1922,13 @@ void procesar(const Recepcion &r) {
                                           HISTERESIS_ESCALONES * escalonFlex(rFiltradaMuneca[k]));
   }
 
+  // Toma del acople pulgar -> muneca (q1 / q2)
+  if (acopleToma) {
+    for (int k = 0; k < 3; k++) acopleSumaR[k] += rMuneca[k];
+    acopleSumaB += valor[CANAL_APERTURA_PULGAR];
+    acopleCant++;
+  }
+
   // Calibracion del estirado con los primeros paquetes
   if (calibrandoInicio) {
     for (int i = 0; i < CANT_CANALES; i++) calSuma[i] += valor[i];
@@ -1748,13 +1956,26 @@ void procesar(const Recepcion &r) {
 
   // Objetivo de cada servo (se calcula siempre, aun en HOME, para que al
   // salir de HOME el servo vaya directo a donde esta el guante)
+  // Los dos acoples se calculan juntos: el pulgar mueve los flex de la muneca y la muneca
+  // mueve el pote del pulgar. 1a pasada con Bpul tal cual; despues Bpul sin lo que le
+  // arrastra la muneca y 2a pasada.
+  float rCorregida[3], fMun = 0, sMun = 0;
+  float bpul = rEstable[CANAL_APERTURA_PULGAR];
+  if (munecaCalibrada) {
+    corregirAcoplePulgar(rEstableMuneca, rCorregida, bpul);
+    posturaDesde(rCorregida, fMun, sMun);
+    bpul -= arrastreMuneca(J_ACOPLE_BPUL, fMun, sMun);
+    corregirAcoplePulgar(rEstableMuneca, rCorregida, bpul);
+    posturaDesde(rCorregida, fMun, sMun);
+  }
   for (int i = 0; i < CANT_CANALES; i++) {
     if (esMunecaCompensada(i)) continue;
-    fijarObjetivo(i, calcularAngulo(i, rEstable[i]));
+    float v = rEstable[i] - arrastreMuneca(indiceAcopleMuneca(i), fMun, sMun);
+    fijarObjetivo(i, calcularAngulo(i, v));
   }
   if (munecaCalibrada) {
     float a6, a7;
-    calcularMuneca(rEstableMuneca, a6, a7);
+    calcularMuneca(rCorregida, a6, a7);
     fijarObjetivo(FLEX_MUNECA_ADELANTE, a6);
     fijarObjetivo(FLEX_MUNECA_LATERAL, a7);
   }
@@ -1868,7 +2089,7 @@ void ejecutarComando(char *linea) {
         return;
       }
       ganancia[canal - 1] = g;
-      memoria.putBytes("ganancia", ganancia, sizeof(ganancia));
+      memoria.putBytes(NVS_GANANCIA, ganancia, sizeof(ganancia));
       Serial.printf(">>> Canal %d (%s): ganancia x%.2f guardada\n", canal, SERVOS[canal - 1].etiqueta, g);
     }
     imprimirGanancia();
@@ -1884,6 +2105,34 @@ void ejecutarComando(char *linea) {
       Serial.println(">>> K cambiado y guardado");
     }
     imprimirCompensacionPulgar();
+    return;
+  }
+  if (c == 'u') {   // acople muneca -> abducciones
+    if (linea[1] == '0') {
+      acopleMunecaOk = false;
+      memoria.putBool("acopleMunOk", false);
+    }
+    imprimirAcopleMuneca();
+    return;
+  }
+  if (c == 'q') {   // acople pulgar -> muneca
+    char op = linea[1];
+    if (op == '1' || op == '2') {
+      if (!hayDatos) { Serial.println(">>> Sin datos del guante"); return; }
+      for (int k = 0; k < 3; k++) acopleSumaR[k] = 0;
+      acopleSumaB = 0;
+      acopleCant = 0;
+      acopleTomaInicio = millis();
+      acopleToma = op - '0';
+      Serial.printf(">>> ACOPLE PULGAR: tomando %s (quieta %d s)...\n", op == '1' ? "pulgar junto" : "pulgar abierto",
+                    ACOPLE_TOMA_MS / 1000);
+    } else if (op == '0') {
+      acoplePulgarOk = false;
+      memoria.putBool("acoplePulOk", false);
+      imprimirAcoplePulgar();
+    } else {
+      imprimirAcoplePulgar();
+    }
     return;
   }
   int n = atoi(linea + 1);             // numero de flex (1 a 7), 0 = todos
@@ -2131,6 +2380,7 @@ void loop() {
   }
 
   leerComandos();
+  revisarTomaAcople();
   if (calEstado == CAL_MUNECA) avanzarCalibracionMuneca();
   else if (calEstado != CAL_NO) avanzarCalibracionGuiada();
 
