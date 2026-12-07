@@ -36,7 +36,9 @@
 //   HOME   (sin retencion): igual que h en el receptor: la mano va a HOME y se
 //          queda ahi hasta volver a apretarlo. LED fijo mientras esta en HOME.
 //   CAL    (sin retencion): calibracion completa en la mano (c y despues m: dedos
-//          y muneca, ~61 s). LED: fijo al apretar; durante la calibracion
+//          y muneca, ~61 s). Antes de empezar pregunta por el monitor serie:
+//          s + Enter = calibrar, n + Enter = cancelar (sin respuesta en
+//          CAL_CONFIRMAR_MS se cancela sola). LED: fijo al confirmar; durante la calibracion
 //          muestra que hacer en cada fase (lo avisa la mano con PaqueteMano):
 //            lento          = mano abierta, muneca derecha, quieta
 //            rapido         = hacer el movimiento que sigue (cerrar la mano;
@@ -91,8 +93,10 @@ const SensorFlex FLEX[CANT_FLEX] = {
   {13, ADS_CANAL_MUX1},  // Flex 4 (el C3 de este mux tira la senal a GND)
   {4, ADS_CANAL_MUX1},   // Flex 5
   {5, ADS_CANAL_MUX1},   // Flex 6
-  {6, ADS_CANAL_MUX1},   // Flex 7
-  {12, ADS_CANAL_MUX1},  // Flex 8 (costado del pulgar de la muneca)
+  // Flex 7 y 8: en la carcasa quedaron montados al reves (2026-12-05), asi que se
+  // intercambian aca sus canales del mux (antes Flex 7 = C6 y Flex 8 = C12)
+  {12, ADS_CANAL_MUX1},  // Flex 7 (costado del menique de la muneca)
+  {6, ADS_CANAL_MUX1},   // Flex 8 (costado del pulgar de la muneca)
 };
 
 // =====================================================
@@ -215,6 +219,7 @@ uint32_t tCambioUsb = 0;        // cuando se conecto/desconecto la PC (0 = nunca
 #define CAL_DOBLE_PERIODO_MS  1100   //   (separar los dedos)
 #define CAL_LED_FINAL_MS      2000   // LED fijo al terminar la calibracion
 #define CAL_ESPERA_MANO_MS    1500   // si la mano no empieza a calibrar en este tiempo, se apaga el LED
+#define CAL_CONFIRMAR_MS      15000  // tiempo para responder s/n en el monitor al apretar CAL
 #define ESTADO_MANO_TIMEOUT_MS 1000  // sin paquetes de la mano este tiempo = sin respuesta
 
 typedef struct {
@@ -230,6 +235,8 @@ bool paradaEmergencia = false;
 uint32_t tParada = 0;            // cuando se activo la parada (para el parpadeo)
 bool homeGuante = false;
 uint8_t pedidosCal = 0;
+bool calPorConfirmar = false;    // se apreto CAL y se espera s/n en el monitor
+uint32_t tCalPorConfirmar = 0;
 
 // LED de calibracion
 enum { LEDCAL_APAGADO, LEDCAL_ESPERANDO, LEDCAL_CALIBRANDO, LEDCAL_TERMINADO } ledCal = LEDCAL_APAGADO;
@@ -316,16 +323,41 @@ void revisarBotones() {
     }
   }
 
-  // Calibracion (sin retencion): cada toque pide una calibracion guiada
+  // Calibracion (sin retencion): cada toque pregunta por el monitor si se
+  // quiere calibrar; la calibracion guiada arranca recien al responder s
   if (leerBoton(botonCal) && botonCal.estable) {
     if (ledCal == LEDCAL_ESPERANDO || ledCal == LEDCAL_CALIBRANDO) {
       Serial.println(">>> BOTON CAL: ignorado, ya hay una calibracion en curso");
+    } else if (calPorConfirmar) {
+      Serial.println(">>> BOTON CAL: falta responder: s = calibrar | n = cancelar");
     } else {
-      pedidosCal++;
-      ledCal = LEDCAL_ESPERANDO;
-      tLedCal = millis();
-      Serial.println(">>> BOTON CAL: calibracion pedida a la mano");
+      calPorConfirmar = true;
+      tCalPorConfirmar = millis();
+      Serial.printf("\n>>> BOTON CAL: Desea calibrar la mano? (~61 s)\n"
+                    ">>>   s + Enter = SI | n + Enter = NO  (se cancela sola en %d s)\n",
+                    CAL_CONFIRMAR_MS / 1000);
     }
+  }
+
+  // Sin respuesta a tiempo: se cancela
+  if (calPorConfirmar && millis() - tCalPorConfirmar >= CAL_CONFIRMAR_MS) {
+    calPorConfirmar = false;
+    Serial.println(">>> BOTON CAL: sin respuesta, calibracion cancelada");
+  }
+}
+
+// Respuesta a la pregunta del boton CAL (desde leerComandos)
+void responderCal(bool si) {
+  calPorConfirmar = false;
+  if (!si) {
+    Serial.println(">>> BOTON CAL: calibracion cancelada");
+  } else if (ledCal == LEDCAL_ESPERANDO || ledCal == LEDCAL_CALIBRANDO) {
+    Serial.println(">>> BOTON CAL: ignorado, ya hay una calibracion en curso");
+  } else {
+    pedidosCal++;
+    ledCal = LEDCAL_ESPERANDO;
+    tLedCal = millis();
+    Serial.println(">>> BOTON CAL: calibracion pedida a la mano");
   }
 }
 
@@ -603,7 +635,10 @@ void leerComandos() {
       if (!largo) continue;
       linea[largo] = 0;
       largo = 0;
-      if (tolower(linea[0]) == 'b') comandoBateria(linea + 1);
+      char cmd = tolower(linea[0]);
+      if (calPorConfirmar && (cmd == 's' || cmd == 'n')) responderCal(cmd == 's');
+      else if (calPorConfirmar) Serial.println(">>> BOTON CAL: responder s = calibrar | n = cancelar");
+      else if (cmd == 'b') comandoBateria(linea + 1);
       else Serial.println(">>> Comandos: b = ver bateria | b 3.95 = corregir con lo que marca el tester");
     } else if (largo < sizeof(linea) - 1) {
       linea[largo++] = c;
@@ -732,7 +767,9 @@ void loop() {
   p.t_ms = inicioLectura;
   esp_now_send(macReceptor, (uint8_t *)&p, sizeof(p));
 
-  if (p.seq % HISTORIAL_CADA_N == 0) {
+  // Mientras se espera la respuesta del boton CAL no se imprime el historial
+  // (para que la pregunta no se pierda entre las lineas)
+  if (p.seq % HISTORIAL_CADA_N == 0 && !calPorConfirmar) {
     if (p.seq % (HISTORIAL_CADA_N * 40) == 0) imprimirEncabezado();
     uint32_t ok = ackOk, fail = ackFallidos;
     Serial.printf("ENVIADO  %8.2f s  #%6lu |", p.t_ms / 1000.0, (unsigned long)p.seq);
