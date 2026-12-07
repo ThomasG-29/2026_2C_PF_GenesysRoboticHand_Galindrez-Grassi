@@ -24,7 +24,12 @@
     { "name": "4. Arduino - Sensor_flex", "path": "4. Arduino - Sensor_flex" },
     // Version definitiva: guante (C3) -> ESP-NOW -> mano (ESP32 + PCA9685)
     { "name": "5. Guante - ESP32-C3(Transmisor)", "path": "5. Guante - ESP32-C3(Transmisor)" },
-    { "name": "5. Mano - ESP32(Receptor)", "path": "5. Mano - ESP32(Receptor)" }
+    { "name": "5. Mano - ESP32(Receptor)", "path": "5. Mano - ESP32(Receptor)" },
+    // Agregado: control de la mano por camara (PC con Python + MediaPipe -> USB -> ESP32)
+    { "name": "9. PC - Control_camara", "path": "9. PC - Control_camara" },
+    { "name": "9. Mano - ESP32 Control_camara", "path": "9. Mano - ESP32 Control_camara" },
+    // Version 2 del control por camara: dos camaras (ZV-1 + celular con Iriun), mismo firmware
+    { "name": "10. PC - Control_2_camaras", "path": "10. PC - Control_2_camaras" }
   ],
   "settings": {
     // El repositorio de Git está en la carpeta raíz del proyecto
