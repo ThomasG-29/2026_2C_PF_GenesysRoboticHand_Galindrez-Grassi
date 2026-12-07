@@ -20,6 +20,11 @@
 /Documentación/Imagenes para informe final/
 /Documentación/Informe_Técnico Marcos (NO SUBIR).pdf
 
+# Conexionados que quedan solo en OneDrive
+/Conexionados/Servos en PCA.xlsx
+/Conexionados/conexiones flex y servo.png
+/Conexionados/esquema_fisico_wiring_mux_ads_esp32.png
+
 # Archivos de sistema y temporales de Office
 desktop.ini
 ~$*
