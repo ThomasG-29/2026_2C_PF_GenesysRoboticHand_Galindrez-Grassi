@@ -60,6 +60,8 @@
 //            flex 6, 7 y 8 en cada postura y separa los dos movimientos.
 //            Con la muneca compensada, c solo vuelve a tomar su centro.
 //   mp     : lo mismo que m pero PASO A PASO: cada postura se toma al enviar n (promedia 2 s)
+//   ma     : como mp pero SOLO ADELANTE (centro, adelante, centro): el centro y el adelante se
+//            vuelven a medir y los costados quedan como estaban
 //   x      : quitar la compensacion de muneca (cada flex por separado)
 //   q1, q2 : acople pulgar -> muneca: q1 con el pulgar junto, q2 con el pulgar abierto al maximo (muneca
 //            quieta y derecha). Resta lo que abrir el pulgar le cambia a los flex 6, 7 y 8. q0 la quita
@@ -72,7 +74,9 @@
 //   a3 10 170 : angulos del servo del canal 3 (estirado, doblado). Es temporal, para
 //               probar: los definitivos se escriben en SERVOS[] mas abajo.
 //   a7 90 170 10 : angulos del servo 7 (centro, un lado, otro lado)
-//   h      : llevar la mano a HOME y dejarla quieta ahi (h otra vez: sigue al guante)
+//   h      : llevar la mano a HOME y dejarla quieta ahi (h otra vez: sigue al guante). Al encender,
+//            h sigue al guante con el cero guardado (sin tomarlo con el boton HOME)
+//   e      : correccion automatica de deriva de los dedos: e = ver, e0 = apagar, e1 = prender
 //   v      : ver la tension de los servos; v 5.12 = corregirla con lo que marca el tester
 //   w      : modo ajuste: muestra solo los potenciometros (para acomodarlos), w para salir
 //   k      : ver la compensacion del pulgar; k 0.4 = cambiar K (se guarda)
@@ -389,6 +393,24 @@ float aplicarHisteresis(float anterior, float medido, float banda) {
 // 1: los primeros paquetes (con la mano ESTIRADA) definen el estirado
 #define CALIBRAR_PLANO_AL_INICIO 1
 #define PAQUETES_CALIBRACION     25   // ~1 s
+// CERO CON EL BOTON HOME (2026-12-07): al encender la mano espera en HOME. Con el guante puesto,
+// mano recta y muneca derecha, al apretar HOME para volver a seguir al guante (HOME -> HOME) se
+// toma el cero: el estirado de cada dedo y el centro de la muneca, SIN cambiar los recorridos
+// (igual que z). Sirve tambien en medio del uso si algo se corrio. 0 = como antes (cero al encender)
+#define CERO_CON_HOME            1
+#define PAQUETES_CERO            50   // ~2 s
+// CORRECCION AUTOMATICA DE DERIVA (comando e): en los flex de los dedos y los potes de los nudillos
+//  - si el dedo marca "mas estirado que el estirado", el estirado se corre ahi en el momento
+//  - si en los ultimos AUTO_CERO_BLOQUES x AUTO_CERO_BLOQUE_MS el dedo nunca volvio al estirado,
+//    el estirado sube de a poco hacia lo mas estirado que se vio
+//  - como mucho AUTO_CERO_MAX del recorrido (para no perder la calibracion con el puno cerrado)
+// Se vuelve a cero con cada calibracion o cero. e = ver, e0 = apagar, e1 = prender (se guarda)
+#define AUTO_CERO_TOL            0.03f   // fraccion del recorrido que se tolera sin corregir
+#define AUTO_CERO_MAX            0.25f
+#define AUTO_CERO_BLOQUE_MS      5000
+#define AUTO_CERO_BLOQUES        9       // ventana de 45 s
+#define AUTO_CERO_SUBIDA         0.5f    // que parte de lo que falta se corrige en cada bloque
+const uint8_t CANALES_AUTO_CERO[] = {1, 2, 3, 4, 5, 12, 13, 14, 15, 16};   // numero de canal
 
 // Calibracion guiada (comando c), en 3 fases:
 //   1 ABIERTA : mano abierta, dedos estirados y JUNTOS, muneca derecha -> estirado de todo
@@ -457,7 +479,7 @@ enum { M6, M7, M8 };
 #define SEPARACION_MINIMA    0.20f    // 2026-12-05: 0.30 -> 0.20 (el pulgar dio 30.4%, justo en el limite)
 // Cambio minimo del flex 6 hacia adelante para aceptar la calibracion (2026-12-05: 300 -> 150;
 // en la carcasa el flex 6 recorre ~225 ohm, bastante mas que su ruido de ~15)
-#define RANGO_MINIMO_ADELANTE 150     // ohms
+#define RANGO_MINIMO_ADELANTE 100     // ohms
 // Si hacia adelante los flex 7 y 8 casi no cambian, se toma que adelante
 // los mueve igual (cualquier cambio igual en los dos no es costado)
 
@@ -553,6 +575,15 @@ bool sinSenalAvisado = false;
 
 // Calibracion del estirado al inicio
 bool calibrandoInicio = CALIBRAR_PLANO_AL_INICIO;
+bool ceroEnCurso = false;              // la toma de calibrandoInicio es un cero pedido con HOME
+bool esperandoCero = CERO_CON_HOME;    // al encender: en HOME hasta tomar el cero (HOME -> HOME)
+// Correccion automatica de deriva
+bool autoCero = true;
+float autoDesvio[CANT_CANALES];        // cuanto se corrio el estirado (mismas unidades que el canal)
+float autoMinBloque[CANT_CANALES];     // lo mas estirado del bloque actual (fraccion del recorrido)
+float autoMinVentana[CANT_CANALES][AUTO_CERO_BLOQUES];
+int autoBloquesLlenos = 0, autoIndice = 0;
+uint32_t autoInicioBloque = 0;
 uint32_t calCant = 0;
 uint64_t calSuma[CANT_CANALES];
 uint64_t calSumaMuneca[3];   // R6, R7, R8 (para volver a tomar el centro de la muneca compensada)
@@ -820,7 +851,7 @@ void actualizarHome() {
   // Sigue al guante solo si hay senal, ya se calibro el inicio y paso la espera
   // (con falla de tension se queda en HOME hasta rearmar con h; con la bateria
   // del guante baja, hasta que el guante avise que se cargo)
-  bool guanteListo = hayDatos && !calibrandoInicio && !sinSenalAvisado && !bateriaGuanteBaja;
+  bool guanteListo = hayDatos && !calibrandoInicio && !esperandoCero && !sinSenalAvisado && !bateriaGuanteBaja;
   if (!homeManual && !homeBoton && !fallaTension && guanteListo && ahora - tEnHome >= ESPERA_HOME_MS) {
     enHome = false;
     Serial.println(">>> Siguiendo al guante");
@@ -1273,7 +1304,81 @@ void probarServo(int i) {
 // =====================================================
 // CALIBRACION
 // =====================================================
+bool esAutoCero(int i) {
+  if (SERVOS[i].canal == SERVO_DESACTIVADO || rPlano[i] == rDoblado[i]) return false;
+  for (uint8_t c : CANALES_AUTO_CERO) if (c - 1 == i) return true;
+  return false;
+}
+
+void reiniciarAutoCero() {
+  for (int i = 0; i < CANT_CANALES; i++) {
+    autoDesvio[i] = 0;
+    autoMinBloque[i] = 1e9;
+    for (int b = 0; b < AUTO_CERO_BLOQUES; b++) autoMinVentana[i][b] = 1e9;
+  }
+  autoBloquesLlenos = autoIndice = 0;
+  autoInicioBloque = millis();
+}
+
+bool autoCeroActivo() {
+  return autoCero && !calibrandoInicio && calEstado == CAL_NO && !acopleToma;
+}
+
+// Valor del canal sin la deriva (y actualiza la correccion)
+float corregirDeriva(int i, float v) {
+  if (!esAutoCero(i)) return v;
+  if (!autoCeroActivo()) return v - autoDesvio[i];
+  float rango = (float)rDoblado[i] - (float)rPlano[i];
+  float lim = AUTO_CERO_MAX * fabsf(rango);
+  float t = (v - autoDesvio[i] - (float)rPlano[i]) / rango;
+  if (t < -AUTO_CERO_TOL) {   // mas estirado que el estirado: se corre ahi
+    autoDesvio[i] = constrain(autoDesvio[i] + t * rango, -lim, lim);
+    t = (v - autoDesvio[i] - (float)rPlano[i]) / rango;
+  }
+  if (t < autoMinBloque[i]) autoMinBloque[i] = t;
+  return v - autoDesvio[i];
+}
+
+// Cada AUTO_CERO_BLOQUE_MS: si en toda la ventana el dedo no volvio al estirado, sube de a poco
+void avanzarAutoCero() {
+  if (!autoCeroActivo()) { autoInicioBloque = millis(); return; }
+  if (millis() - autoInicioBloque < AUTO_CERO_BLOQUE_MS) return;
+  autoInicioBloque = millis();
+  for (int i = 0; i < CANT_CANALES; i++) {
+    autoMinVentana[i][autoIndice] = autoMinBloque[i];
+    autoMinBloque[i] = 1e9;
+  }
+  autoIndice = (autoIndice + 1) % AUTO_CERO_BLOQUES;
+  if (autoBloquesLlenos < AUTO_CERO_BLOQUES) autoBloquesLlenos++;
+  if (autoBloquesLlenos < AUTO_CERO_BLOQUES) return;
+  for (int i = 0; i < CANT_CANALES; i++) {
+    if (!esAutoCero(i)) continue;
+    float m = 1e9;
+    for (int b = 0; b < AUTO_CERO_BLOQUES; b++) m = fminf(m, autoMinVentana[i][b]);
+    if (m > 1e8 || m <= AUTO_CERO_TOL) continue;
+    float rango = (float)rDoblado[i] - (float)rPlano[i];
+    float lim = AUTO_CERO_MAX * fabsf(rango);
+    float nuevo = constrain(autoDesvio[i] + AUTO_CERO_SUBIDA * m * rango, -lim, lim);
+    float dt = (nuevo - autoDesvio[i]) / rango;
+    autoDesvio[i] = nuevo;
+    for (int b = 0; b < AUTO_CERO_BLOQUES; b++) autoMinVentana[i][b] -= dt;   // ya corregido
+  }
+}
+
+void imprimirAutoCero() {
+  Serial.printf(">>> Correccion automatica de deriva: %s (e0 = apagar, e1 = prender)\n", autoCero ? "PRENDIDA" : "APAGADA");
+  Serial.print(">>>  ");
+  for (int i = 0; i < CANT_CANALES; i++) {
+    if (!esAutoCero(i)) continue;
+    float rango = (float)rDoblado[i] - (float)rPlano[i];
+    Serial.printf(" %s %+.0f%%", SERVOS[i].etiqueta, 100 * autoDesvio[i] / rango);
+  }
+  Serial.println("  (del recorrido; + = el estirado se corrio hacia doblado)");
+}
+
 void guardarCalibracion() {
+  esperandoCero = false;   // con una calibracion nueva no hace falta esperar el cero
+  reiniciarAutoCero();
   memoria.putBytes("rPlano", rPlano, sizeof(rPlano));
   memoria.putBytes("rDoblado", rDoblado, sizeof(rDoblado));
   memoria.putBytes("rOtroLado", rOtroLado, sizeof(rOtroLado));
@@ -1468,6 +1573,26 @@ void promedioMuneca(float medido[3]) {
 }
 
 void terminarCalibracionInicio() {
+  bool esCero = ceroEnCurso;
+  ceroEnCurso = false;
+  reiniciarAutoCero();
+  if (CERO_CON_HOME && !esCero) {
+    // Al encender: solo arrancan los canales que nunca se calibraron; el cero se toma con HOME
+    for (int i = 0; i < CANT_CANALES; i++) {
+      if (esMunecaCompensada(i) || canalCalibrado(i)) continue;
+      uint32_t medido = calSuma[i] / calCant;
+      rPlano[i] = medido;
+      rDoblado[i] = SERVOS[i].tipoSensor == SENSOR_FLEX ? medido + RANGO_INICIAL : medido;
+      rOtroLado[i] = otroLadoInicial(medido);
+    }
+    calibrandoInicio = false;
+    imprimirCalibracion();
+    Serial.println("\n>>> MANO EN HOME ESPERANDO EL CERO: con el guante puesto, mano recta, dedos juntos y muneca");
+    Serial.println(">>> derecha, apretar HOME del guante hasta que la mano empiece a seguir (HOME -> HOME).");
+    Serial.println(">>> (h desde la PC = seguir con el cero guardado, sin tomarlo)");
+    imprimirEncabezado();
+    return;
+  }
   if (munecaCalibrada) {
     float medido[3];
     promedioMuneca(medido);
@@ -1505,11 +1630,28 @@ void terminarCalibracionInicio() {
     moverCentro(i, medido);
   }
   calibrandoInicio = false;
+  if (esCero) {
+    esperandoCero = false;
+    guardarCalibracion();
+    if (munecaCalibrada) guardarMuneca();
+    Serial.println(">>> CERO TOMADO Y GUARDADO: la mano sigue al guante");
+  }
   imprimirCalibracion();
   imprimirEncabezado();
 }
 
-void iniciarCalibracionMuneca(bool pasoAPaso = false);   // esta mas abajo
+// Cero pedido con el boton HOME (al volver a seguir al guante): promedia PAQUETES_CERO paquetes
+void iniciarCero() {
+  if (calibrandoInicio || calEstado != CAL_NO) return;
+  calCant = 0;
+  for (int i = 0; i < CANT_CANALES; i++) calSuma[i] = 0;
+  for (int k = 0; k < 3; k++) calSumaMuneca[k] = 0;
+  ceroEnCurso = true;
+  calibrandoInicio = true;   // la mano se queda en HOME hasta terminar
+  Serial.println(">>> CERO: mano recta, dedos juntos y muneca derecha, quieta 2 s...");
+}
+
+void iniciarCalibracionMuneca(bool pasoAPaso = false, bool soloAdelante = false);   // esta mas abajo
 
 // completa = true (boton del guante): dedos y despues muneca (c + m seguidas)
 void iniciarCalibracionGuiada(bool completa = false) {
@@ -1628,14 +1770,23 @@ void avanzarCalibracionGuiada() {
 bool munecaPasoAPaso = false;
 bool munTomando = false;
 uint32_t munTomaInicio = 0;
+// Comando ma: solo adelante (las 3 primeras fases: centro, adelante, centro). Actualiza el centro
+// y el cambio hacia adelante; los costados quedan como estaban
+bool munSoloAdelante = false;
+int fasesMuneca() { return munSoloAdelante ? 3 : CANT_FASES_MUNECA; }
 
 void avisarFaseMuneca() {
-  Serial.printf(">>> MUNECA %d/%d: %s%s\n", faseMuneca + 1, CANT_FASES_MUNECA, FASES_MUNECA[faseMuneca].aviso,
+  Serial.printf(">>> MUNECA %d/%d: %s%s\n", faseMuneca + 1, fasesMuneca(), FASES_MUNECA[faseMuneca].aviso,
                 munecaPasoAPaso ? "  -> enviar n cuando este en la postura" : "");
 }
 
-void iniciarCalibracionMuneca(bool pasoAPaso) {
+void iniciarCalibracionMuneca(bool pasoAPaso, bool soloAdelante) {
   if (!hayDatos || calibrandoInicio) { Serial.println(">>> Sin datos del guante: no se puede calibrar"); return; }
+  if (soloAdelante && !munecaCalibrada) {
+    Serial.println(">>> ma necesita una calibracion de muneca completa (mp) para conservar los costados");
+    return;
+  }
+  munSoloAdelante = soloAdelante;
   for (int k = 0; k < CANT_POSTURAS; k++) {
     for (int j = 0; j < 3; j++) munSuma[k][j] = 0;
     for (int j = 0; j < CANT_ACOPLE_MUNECA; j++) munSumaPot[k][j] = 0;
@@ -1646,8 +1797,8 @@ void iniciarCalibracionMuneca(bool pasoAPaso) {
   munTomando = false;
   calEstado = CAL_MUNECA;
   calInicio = millis();
-  Serial.printf("\n>>> CALIBRACION DE MUNECA%s: mano abierta, seguir las indicaciones\n",
-                pasoAPaso ? " PASO A PASO" : "");
+  Serial.printf("\n>>> CALIBRACION DE MUNECA%s%s: mano abierta, seguir las indicaciones\n",
+                soloAdelante ? " SOLO ADELANTE" : "", pasoAPaso ? " PASO A PASO" : "");
   avisarFaseMuneca();
 }
 
@@ -1660,7 +1811,7 @@ void tomarPosturaMuneca() {
   if (munTomando) return;
   munTomando = true;
   munTomaInicio = millis();
-  Serial.printf(">>> Tomando postura %d/%d (quieta %d s)...\n", faseMuneca + 1, CANT_FASES_MUNECA, MUN_TOMA_MS / 1000);
+  Serial.printf(">>> Tomando postura %d/%d (quieta %d s)...\n", faseMuneca + 1, fasesMuneca(), MUN_TOMA_MS / 1000);
 }
 
 // Junta datos de la fase actual (solo despues de llegar a la postura)
@@ -1674,14 +1825,22 @@ void juntarDatosMuneca(const PaqueteGuante &p) {
 
 void terminarCalibracionMuneca() {
   calEstado = CAL_NO;
-  for (int k = 0; k < CANT_POSTURAS; k++)
+  for (int k = 0; k < CANT_POSTURAS; k++) {
+    if (munSoloAdelante && k > POSTURA_ADELANTE) continue;
     if (munCant[k] == 0) { Serial.println(">>> Sin datos: calibracion de muneca cancelada"); return; }
+  }
 
   // Promedio de cada postura (el centro promedia todas las vueltas al centro:
   // el flex no vuelve siempre al mismo valor)
   CalMuneca nueva = {};
+  if (munSoloAdelante) {   // los costados quedan como estaban (ya tienen el margen aplicado)
+    nueva = muneca;
+    for (int k = POSTURA_MENIQUE; k < CANT_POSTURAS; k++)
+      for (int j = 0; j < 3; j++) nueva.cambio[k][j] /= 1.0f - MARGEN_DOBLADO;
+  }
+  const int ultimaPostura = munSoloAdelante ? POSTURA_ADELANTE : CANT_POSTURAS - 1;
   for (int j = 0; j < 3; j++) nueva.centro[j] = munSuma[POSTURA_CENTRO][j] / munCant[POSTURA_CENTRO];
-  for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++)
+  for (int k = POSTURA_ADELANTE; k <= ultimaPostura; k++)
     for (int j = 0; j < 3; j++) nueva.cambio[k][j] = munSuma[k][j] / munCant[k] - nueva.centro[j];
 
   const char *nombres[] = {"centro", "adelante", "menique", "pulgar"};
@@ -1741,7 +1900,7 @@ void terminarCalibracionMuneca() {
   guardarMuneca();
   Serial.println(">>> Calibracion de muneca terminada y guardada.");
   // Acople muneca -> abducciones: cuanto cambio cada pote de la base en cada postura
-  for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++)
+  for (int k = POSTURA_ADELANTE; k <= ultimaPostura; k++)
     for (int j = 0; j < CANT_ACOPLE_MUNECA; j++)
       acopleMuneca.cambio[k][j] = munSumaPot[k][j] / munCant[k] - munSumaPot[POSTURA_CENTRO][j] / munCant[POSTURA_CENTRO];
   acopleMunecaOk = true;
@@ -1756,7 +1915,7 @@ void avanzarCalibracionMuneca() {
     if (!munTomando || millis() - munTomaInicio < MUN_TOMA_MS) return;
     munTomando = false;
   } else if (millis() - calInicio < FASES_MUNECA[faseMuneca].duracionMs) return;
-  if (++faseMuneca >= CANT_FASES_MUNECA) { terminarCalibracionMuneca(); return; }
+  if (++faseMuneca >= fasesMuneca()) { terminarCalibracionMuneca(); return; }
   calInicio = millis();
   avisarFaseMuneca();
 }
@@ -1793,6 +1952,9 @@ void revisarBotonesGuante(const PaqueteGuante &p) {
       Serial.println(">>> HOME (boton del guante): la mano va a HOME y se queda ahi (apretarlo otra vez para seguir al guante)");
       enHome = true;
       tEnHome = 0;
+    } else if (CERO_CON_HOME && hayDatos && calEstado == CAL_NO && !calibrandoInicio) {
+      Serial.println(">>> HOME (boton del guante): toma el cero y vuelve a seguir al guante");
+      iniciarCero();
     } else {
       Serial.println(">>> HOME (boton del guante): vuelve a seguir al guante");
     }
@@ -1933,7 +2095,7 @@ void procesar(const Recepcion &r) {
   if (calibrandoInicio) {
     for (int i = 0; i < CANT_CANALES; i++) calSuma[i] += valor[i];
     for (int k = 0; k < 3; k++) calSumaMuneca[k] += rMuneca[k];
-    if (++calCant >= PAQUETES_CALIBRACION) terminarCalibracionInicio();
+    if (++calCant >= (ceroEnCurso ? PAQUETES_CERO : PAQUETES_CALIBRACION)) terminarCalibracionInicio();
     return;
   }
 
@@ -1971,8 +2133,10 @@ void procesar(const Recepcion &r) {
   for (int i = 0; i < CANT_CANALES; i++) {
     if (esMunecaCompensada(i)) continue;
     float v = rEstable[i] - arrastreMuneca(indiceAcopleMuneca(i), fMun, sMun);
+    v = corregirDeriva(i, v);
     fijarObjetivo(i, calcularAngulo(i, v));
   }
+  avanzarAutoCero();
   if (munecaCalibrada) {
     float a6, a7;
     calcularMuneca(rCorregida, a6, a7);
@@ -2211,6 +2375,9 @@ void ejecutarComando(char *linea) {
     } else if (fallaTension) {
       // Rearme despues de una falla de tension: vuelve a seguir al guante
       if (rearmarTension()) homeManual = false;
+    } else if (esperandoCero && !homeManual) {
+      esperandoCero = false;
+      Serial.println(">>> Sigue al guante con el cero guardado (sin tomar el cero con HOME)");
     } else if (homeManual) {
       homeManual = false;   // actualizarHome() devuelve el control al guante
       Serial.println(homeBoton ? ">>> HOME: sigue en HOME por el boton del guante (apretarlo para seguir al guante)"
@@ -2221,7 +2388,15 @@ void ejecutarComando(char *linea) {
       irAHome(true);
     }
   } else if (c == 'm') {
-    iniciarCalibracionMuneca(tolower(linea[1]) == 'p');   // mp = paso a paso
+    char op = tolower(linea[1]);
+    iniciarCalibracionMuneca(op == 'p' || op == 'a', op == 'a');   // mp = paso a paso, ma = solo adelante
+  } else if (c == 'e') {
+    if (linea[1] == '0' || linea[1] == '1') {
+      autoCero = linea[1] == '1';
+      memoria.putBool("autoCero", autoCero);
+      reiniciarAutoCero();
+    }
+    imprimirAutoCero();
   } else if (c == 'n') {
     tomarPosturaMuneca();
   } else if (c == 'x') {
@@ -2311,6 +2486,8 @@ void setup() {
   factorTension = memoria.getFloat("factorV", 1.0f);
   kPulgar = memoria.getFloat("kPulgar2", K_PULGAR_INICIAL);   // calibrado con g en la prueba de dedos
   cargarGanancia();
+  autoCero = memoria.getBool("autoCero", true);
+  reiniciarAutoCero();
   for (int k = 0; k < 20; k++) { tension += leerTension(); delay(2); }
   tension /= 20;
   divisorConectado = tension >= TENSION_SIN_DIVISOR;
@@ -2355,7 +2532,8 @@ void setup() {
   Serial.println("          v = ver tension de los servos | v 5.12 = corregir con lo que marca el tester");
   Serial.println("          w = modo ajuste de potenciometros (solo muestra los potenciometros)");
   Serial.println("          k = compensacion del pulgar (k 0.4 = cambiar K) | g = ganancia (g13 1.6 = canal 13; 1 = sin ganancia)");
-  Serial.println("Botones del guante: PARADA (quieta donde esta) | HOME (igual que h) | CAL (c y despues m)");
+  Serial.println("          e = correccion automatica de deriva (e0 apagar, e1 prender)");
+  Serial.println("Botones del guante: PARADA (quieta donde esta) | HOME (HOME y quieta; otra vez: toma el CERO y sigue) | CAL (c y despues m)");
 
   cola = xQueueCreate(20, sizeof(Recepcion));
   if (esp_now_init() != ESP_OK) {
@@ -2364,8 +2542,10 @@ void setup() {
   }
   esp_now_register_recv_cb(onRecibido);
 
-  if (calibrandoInicio)
+  if (calibrandoInicio && !CERO_CON_HOME)
     Serial.println("Calibrando: mantener la mano del guante ESTIRADA, los dedos JUNTOS y la muneca DERECHA hasta que aparezca la calibracion...");
+  else if (calibrandoInicio)
+    Serial.println("Esperando al guante (despues: guante puesto, mano recta, HOME -> HOME para tomar el cero)...");
   else {
     imprimirCalibracion();
     imprimirEncabezado();
