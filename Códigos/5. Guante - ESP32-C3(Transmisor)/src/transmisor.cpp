@@ -118,7 +118,7 @@ const SensorFlex POT[CANT_POT] = {
   {4,  ADS_CANAL_MUX2},   // arriba anular
   {5,  ADS_CANAL_MUX2},   // arriba menique
 };
-const char *NOMBRE_POT[CANT_PdOT] = {"Bpul", "Bind", "Bmed", "Banu", "Bmen",
+const char *NOMBRE_POT[CANT_POT] = {"Bpul", "Bind", "Bmed", "Banu", "Bmen",
                                     "Apul", "Aind", "Amed", "Aanu", "Amen"};
 
 Adafruit_ADS1115 ads;
