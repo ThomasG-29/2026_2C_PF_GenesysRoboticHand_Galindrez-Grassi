@@ -534,53 +534,6 @@ flowchart LR
 
 ---
 
-<a id="multimedia"></a>
-## Fotos / Videos
-
-<div align="center">
-
-<!-- Para mostrar fotos: copiarlas a la carpeta Multimedia y reemplazar los nombres, por ejemplo:
-<img src="Multimedia/mano-y-guante.jpeg" width="45%"> <img src="Multimedia/agarre.jpeg" width="45%">
--->
-
-| Material | Descripción |
-|---|---|
-| Mano sosteniendo un objeto | La mano sostiene un objeto comandada con el guante |
-| Guante y mano | El guante y la mano moviéndose juntos |
-| Armado de la mano | Proceso de armado de Genesys |
-| Prueba de comunicación ESP-NOW | Primeras pruebas de enlace inalámbrico |
-| Pruebas del guante | Pruebas del guante con un dedo y con la mano completa |
-| Prueba de servomotores | Barrido de los servos de la mano |
-| Armado en protoboard y circuito de la mano | Fotos del desarrollo electrónico |
-
-</div>
-
-<p align="right"><a href="#top">↑ Volver arriba</a></p>
-
----
-
-<a id="estructura"></a>
-## Estructura del repositorio
-
-```
-Genesys/
-├── Códigos/
-│   ├── Codigos.code-workspace              Workspace de VS Code con los dos proyectos
-│   ├── 5. Guante - ESP32-C3(Transmisor)/   Firmware del guante (PlatformIO)
-│   └── 5. Mano - ESP32(Receptor)/          Firmware de la mano (PlatformIO)
-├── Conexionados/                           Diagramas de Fritzing (.fzz) y sus imágenes
-├── Datasheets/                             Hojas de datos de los componentes
-├── Documentación/                          Informe técnico, brief, presentación, Gantt,
-│                                           lista de materiales, cálculos y calibraciones
-├── Multimedia/                             Imágenes del README
-├── Planos/                                 Planos mecánicos
-└── README.md
-```
-
-<p align="right"><a href="#top">↑ Volver arriba</a></p>
-
----
-
 <a id="autores"></a>
 ## Autores
 
@@ -605,12 +558,6 @@ Mail: thomasagus29@gmail.com<br>
 
 </div>
 
----
-
-<a id="licencia"></a>
-## Licencia
-
-Proyecto académico desarrollado en el marco de la materia Proyecto en Ingeniería Mecatrónica de la Facultad de Ingeniería de la UNLZ. Se permite su uso con fines educativos citando a los autores. Para cualquier otro uso, contactar a los autores.
 
 ---
 
