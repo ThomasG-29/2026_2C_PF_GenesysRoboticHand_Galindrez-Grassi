@@ -152,23 +152,6 @@ flowchart LR
 
 </td>
 </tr>
-</table>
-
-### Demo rápida
-
-<div align="center">
-
-<!-- Para mostrar un GIF o video: copiarlo a la carpeta Multimedia y reemplazar esta línea por, por ejemplo: <img src="Multimedia/demo.gif" width="500"> -->
-**Video de demostración:** la mano sosteniendo un objeto comandada con el guante.
-
-</div>
-
-**Instrucciones express (2 minutos):**
-1. Enchufar la fuente de la mano. La mano va a HOME (abierta, con la muñeca recta) y espera al guante.
-2. Colocarse el guante y encenderlo con la mano estirada, los dedos juntos y la muñeca derecha.
-3. Si es la primera vez que esa persona usa el guante, apretar **CAL** y seguir las posturas de la calibración (unos 30 s). Después, la mano copia los movimientos.
-
-<p align="right"><a href="#top">↑ Volver arriba</a></p>
 
 ---
 
