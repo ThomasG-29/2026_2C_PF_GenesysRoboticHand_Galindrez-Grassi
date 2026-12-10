@@ -77,6 +77,7 @@
 //   h      : llevar la mano a HOME y dejarla quieta ahi (h otra vez: sigue al guante). Al encender,
 //            h sigue al guante con el cero guardado (sin tomarlo con el boton HOME)
 //   e      : correccion automatica de deriva de los dedos: e = ver, e0 = apagar, e1 = prender
+//   y      : cuenta de la muneca: y1 = con corrimiento comun de los 3 flex (por defecto), y0 = anterior
 //   v      : ver la tension de los servos; v 5.12 = corregirla con lo que marca el tester
 //   w      : modo ajuste: muestra solo los potenciometros (para acomodarlos), w para salir
 //   k      : ver la compensacion del pulgar; k 0.4 = cambiar K (se guarda)
@@ -399,6 +400,7 @@ float aplicarHisteresis(float anterior, float medido, float banda) {
 // (igual que z). Sirve tambien en medio del uso si algo se corrio. 0 = como antes (cero al encender)
 #define CERO_CON_HOME            1
 #define PAQUETES_CERO            50   // ~2 s
+#define LECTURA_MINIMA_CERO      1000 // menos que esto = sensor desconectado (flex ~2700-4500, potes > 8000): no se toma
 // CORRECCION AUTOMATICA DE DERIVA (comando e): en los flex de los dedos y los potes de los nudillos
 //  - si el dedo marca "mas estirado que el estirado", el estirado se corre ahi en el momento
 //  - si en los ultimos AUTO_CERO_BLOQUES x AUTO_CERO_BLOQUE_MS el dedo nunca volvio al estirado,
@@ -1064,7 +1066,67 @@ bool costadoValido(const CalMuneca &c, int postura) {
 // Postura de la muneca a partir del cambio de R6, R7 y R8 respecto del centro:
 //   f = hacia adelante (0 = derecha, 1 = como en la calibracion)
 //   s = costado (+ menique, - pulgar; 1 = como en la calibracion)
+// MODO COMUN (2026-12-07): despues de doblar la muneca los tres flex se corren JUNTOS (~-200 ohm,
+// el guante se acomoda) y despues vuelven de a poco. Ese corrimiento se parecia a un costado
+// (los costados cambian solo ~100-200 ohm) y la mano quedaba trabada hacia un lado; tambien
+// adelante al maximo se veia como menique. Con 3 flex se resuelven 3 incognitas:
+//   x = f * cambio adelante + s * cambio del costado + c * (centro / |centro| * MODO_COMUN_ESCALA)
+// para cada costado, y se queda el que da s positivo. y0 = cuenta anterior, y1 = esta (se guarda).
+#define MODO_COMUN_ESCALA 300.0f
+bool munecaModoComun = true;
+
+float det3(const float m[3][3]) {
+  return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+         m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+}
+
+// a*u + b*v + c*w = x  ->  out = {u, v, w}
+bool resolver3(const float a[3], const float b[3], const float c[3], const float x[3], float out[3]) {
+  float m[3][3];
+  for (int i = 0; i < 3; i++) { m[i][0] = a[i]; m[i][1] = b[i]; m[i][2] = c[i]; }
+  float d = det3(m);
+  if (fabsf(d) < 1.0f) return false;
+  for (int k = 0; k < 3; k++) {
+    float mk[3][3];
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) mk[i][j] = j == k ? x[i] : m[i][j];
+    out[k] = det3(mk) / d;
+  }
+  return true;
+}
+
+void posturaModoComun(const float x[3], float &f, float &s) {
+  float nc = sqrtf(muneca.centro[0] * muneca.centro[0] + muneca.centro[1] * muneca.centro[1] +
+                   muneca.centro[2] * muneca.centro[2]);
+  float C[3];
+  for (int k = 0; k < 3; k++) C[k] = nc > 0 ? muneca.centro[k] / nc * MODO_COMUN_ESCALA : 1.0f;
+  const float *A = muneca.cambio[POSTURA_ADELANTE];
+  const int lados[] = {POSTURA_MENIQUE, POSTURA_PULGAR};
+  float mejorS = 0, mejorF = 0;
+  int mejorLado = -1;
+  for (int lado : lados) {
+    if (!costadoValido(muneca, lado)) continue;
+    float sol[3];
+    if (!resolver3(A, muneca.cambio[lado], C, x, sol)) continue;
+    if (sol[1] > mejorS) { mejorS = sol[1]; mejorF = sol[0]; mejorLado = lado; }
+  }
+  if (mejorLado >= 0) {
+    f = mejorF;
+    s = mejorLado == POSTURA_MENIQUE ? mejorS : -mejorS;
+    return;
+  }
+  // Ningun costado: adelante + modo comun (minimos cuadrados con 2 columnas)
+  float aa = 0, ac = 0, cc = 0, ax = 0, cx = 0;
+  for (int k = 0; k < 3; k++) {
+    aa += A[k] * A[k]; ac += A[k] * C[k]; cc += C[k] * C[k]; ax += A[k] * x[k]; cx += C[k] * x[k];
+  }
+  float det = aa * cc - ac * ac;
+  f = det != 0 ? (cc * ax - ac * cx) / det : 0;
+  s = 0;
+}
+
 void posturaMuneca(const float x[3], float &f, float &s) {
+  if (munecaModoComun) { posturaModoComun(x, f, s); return; }
   // 1) Costado, solo con los flex 7 y 8: el desvio respecto de la proporcion
   //    de adelante se compara con el de cada costado en la calibracion
   float d = desvioCostado(muneca, x[M7], x[M8]);
@@ -1374,6 +1436,9 @@ void imprimirAutoCero() {
     Serial.printf(" %s %+.0f%%", SERVOS[i].etiqueta, 100 * autoDesvio[i] / rango);
   }
   Serial.println("  (del recorrido; + = el estirado se corrio hacia doblado)");
+  if (munecaCalibrada)
+    Serial.printf(">>>   muneca: recentrado automatico %s, centro actual R6/R7/R8 %.0f/%.0f/%.0f\n",
+                  autoCero ? "PRENDIDO" : "APAGADO", muneca.centro[M6], muneca.centro[M7], muneca.centro[M8]);
 }
 
 void guardarCalibracion() {
@@ -1596,11 +1661,20 @@ void terminarCalibracionInicio() {
   if (munecaCalibrada) {
     float medido[3];
     promedioMuneca(medido);
-    recentrarMuneca(medido);
+    if (fminf(medido[M6], fminf(medido[M7], medido[M8])) < LECTURA_MINIMA_CERO)
+      Serial.printf(">>> Muneca: algun flex parece DESCONECTADO (%.0f/%.0f/%.0f): se deja el centro guardado\n",
+                    medido[M6], medido[M7], medido[M8]);
+    else
+      recentrarMuneca(medido);
   }
   for (int i = 0; i < CANT_CANALES; i++) {
     if (esMunecaCompensada(i)) continue;   // ya se tomo el centro de la muneca
     uint32_t medido = calSuma[i] / calCant;
+    if (canalCalibrado(i) && medido < LECTURA_MINIMA_CERO) {
+      Serial.printf(">>> Canal %d (%s) parece DESCONECTADO (%lu): se deja el estirado guardado\n",
+                    i + 1, SERVOS[i].etiqueta, (unsigned long)medido);
+      continue;
+    }
     // Nunca se calibro: estirado medido; flex = estirado + rango tipico,
     // potenciometro = sin movimiento hasta calibrarlo con c
     if (!canalCalibrado(i)) {
@@ -2023,6 +2097,35 @@ void enviarEstadoAlGuante() {
 // =====================================================
 // RECEPCION
 // =====================================================
+// =====================================================
+// RECENTRADO AUTOMATICO DE LA MUNECA (2026-12-07)
+// =====================================================
+// Los flex de la muneca se corren solos despues de doblarse (~1 ohm/s, minutos) y los costados
+// cambian poco (~110 ohm): con la muneca quieta la mano se iba sola hacia el pulgar. Mientras la
+// muneca esta cerca del centro (y el pulgar no muy abierto), el centro sigue despacio a los flex
+// (constante RECENTRADO_TAU_MS). Doblada de verdad no se toca. Se apaga junto con e0.
+#define RECENTRADO_TAU_MS   15000.0f
+#define RECENTRADO_F        0.20f    // adelante: hasta este 20% del recorrido se recentra
+#define RECENTRADO_S        0.45f    // costado
+#define RECENTRADO_PULGAR   0.30f    // con el pulgar abierto mas que esto no se recentra
+uint32_t tRecentrado = 0;
+
+void recentrarMunecaAuto(const float r[3], float bpul) {
+  uint32_t ahora = millis();
+  uint32_t dt = tRecentrado ? ahora - tRecentrado : 0;
+  tRecentrado = ahora;
+  if (!munecaCalibrada || !autoCeroActivo() || dt == 0 || dt > 500) return;
+  const int ip = CANAL_APERTURA_PULGAR;
+  float sentido = (float)rDoblado[ip] - (float)rPlano[ip];
+  if (sentido != 0 && desvioAperturaPulgar(bpul) / sentido > RECENTRADO_PULGAR) return;
+  float x[3], f, sl;
+  for (int k = 0; k < 3; k++) x[k] = r[k] - muneca.centro[k];
+  posturaMuneca(x, f, sl);
+  if (fabsf(f) > RECENTRADO_F || fabsf(sl) > RECENTRADO_S) return;
+  float a = dt / RECENTRADO_TAU_MS;
+  for (int k = 0; k < 3; k++) muneca.centro[k] += a * x[k];
+}
+
 void procesar(const Recepcion &r) {
   const PaqueteGuante &p = r.datos;
 
@@ -2031,6 +2134,15 @@ void procesar(const Recepcion &r) {
     Serial.println(">>> Transmisor reiniciado: contadores a cero");
     recibidos = perdidos = ultimoSeq = 0;
     ultimoPedidoCal = -1;   // el contador de calibracion del guante tambien arranca de cero
+    // El boton HOME del guante arranca suelto: no es un HOME -> HOME (no se toma el cero con las
+    // primeras lecturas del guante). Si la mano estaba en HOME, se queda esperando el cero.
+    if (homeBoton && !p.home) {
+      homeBoton = false;
+      if (CERO_CON_HOME) {
+        esperandoCero = true;
+        Serial.println(">>> El guante se reinicio con la mano en HOME: sigue en HOME hasta tomar el cero (HOME -> HOME)");
+      }
+    }
   }
   if (p.seq == ultimoSeq) return;                       // duplicado
   if (ultimoSeq != 0 && p.seq > ultimoSeq + 1) perdidos += p.seq - ultimoSeq - 1;
@@ -2129,6 +2241,7 @@ void procesar(const Recepcion &r) {
     bpul -= arrastreMuneca(J_ACOPLE_BPUL, fMun, sMun);
     corregirAcoplePulgar(rEstableMuneca, rCorregida, bpul);
     posturaDesde(rCorregida, fMun, sMun);
+    recentrarMunecaAuto(rCorregida, bpul);
   }
   for (int i = 0; i < CANT_CANALES; i++) {
     if (esMunecaCompensada(i)) continue;
@@ -2390,6 +2503,13 @@ void ejecutarComando(char *linea) {
   } else if (c == 'm') {
     char op = tolower(linea[1]);
     iniciarCalibracionMuneca(op == 'p' || op == 'a', op == 'a');   // mp = paso a paso, ma = solo adelante
+  } else if (c == 'y') {
+    if (linea[1] == '0' || linea[1] == '1') {
+      munecaModoComun = linea[1] == '1';
+      memoria.putBool("modoComun", munecaModoComun);
+    }
+    Serial.printf(">>> Muneca: %s (y0 = cuenta anterior, y1 = con corrimiento comun)\n",
+                  munecaModoComun ? "con CORRIMIENTO COMUN de los 3 flex" : "cuenta ANTERIOR (sin corrimiento comun)");
   } else if (c == 'e') {
     if (linea[1] == '0' || linea[1] == '1') {
       autoCero = linea[1] == '1';
@@ -2487,6 +2607,7 @@ void setup() {
   kPulgar = memoria.getFloat("kPulgar2", K_PULGAR_INICIAL);   // calibrado con g en la prueba de dedos
   cargarGanancia();
   autoCero = memoria.getBool("autoCero", true);
+  munecaModoComun = memoria.getBool("modoComun", true);
   reiniciarAutoCero();
   for (int k = 0; k < 20; k++) { tension += leerTension(); delay(2); }
   tension /= 20;
