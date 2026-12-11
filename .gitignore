@@ -25,14 +25,15 @@
 /Documentación/Medidas componentes/
 /Documentación/Modelo de tendones/
 /Documentación/Datos guante.txt
+/Documentación/Viejas versiones/
+/Documentación/Informe Técnico - Genesys Robotic Hand.docx
 
 # Conexionados que quedan solo en OneDrive
 /Conexionados/Servos en PCA.xlsx
 /Conexionados/conexiones flex y servo.png
 /Conexionados/esquema_fisico_wiring_mux_ads_esp32.png
 
-# Videos de más de 100 MB (GitHub no los acepta): quedan solo en OneDrive
-/Multimedia/Prueba control de cámara V1.mp4
+
 
 # Archivos de sistema y temporales de Office
 desktop.ini
