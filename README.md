@@ -626,23 +626,6 @@ Las fotos y los videos del prototipo, incluidos los ensayos de agarre controlado
  
 ---
  
-<a id="estructura"></a>
-## Estructura del repositorio
- 
-```
-├── Códigos/
-│   ├── 5. Guante - ESP32-C3(Transmisor)/   Firmware del guante (PlatformIO)
-│   ├── 5. Mano - ESP32(Receptor)/          Firmware de la mano (PlatformIO)
-│   └── Codigos.code-workspace              Workspace de VS Code con los dos proyectos
-├── Conexionados/                           Esquemas de Fritzing (.fzz y .png) y partes usadas
-├── Datasheets/                             Hojas de datos de los componentes
-├── Documentación/                          Informe técnico, brief, propuestas, Gantt, lista de materiales,
-│                                           calibraciones y fuentes
-├── Multimedia/                             Fotos y videos del prototipo
-├── Planos/                                 Planos mecánicos de ensamble
-└── README.md
-```
- 
 | Documento | Ubicación |
 |---|---|
 | Informe técnico | [`Documentación/Informe Técnico - Genesys Robotic Hand.docx`](Documentación/Informe%20T%C3%A9cnico%20-%20Genesys%20Robotic%20Hand.docx) |
