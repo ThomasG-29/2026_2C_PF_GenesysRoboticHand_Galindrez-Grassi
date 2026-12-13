@@ -1,0 +1,58 @@
+{
+  "indice_mcp": [
+    9.1,
+    63.0
+  ],
+  "indice_pipdip": [
+    30.9,
+    156.7
+  ],
+  "medio_mcp": [
+    5.9,
+    57.7
+  ],
+  "medio_pipdip": [
+    22.1,
+    173.9
+  ],
+  "anular_mcp": [
+    5.4,
+    60.5
+  ],
+  "anular_pipdip": [
+    25.2,
+    158.0
+  ],
+  "menique_mcp": [
+    6.2,
+    49.5
+  ],
+  "menique_pipdip": [
+    24.4,
+    174.2
+  ],
+  "indice_abd": [
+    9.2,
+    3.1
+  ],
+  "menique_abd": [
+    24.2,
+    10.3
+  ],
+  "pulgar_apertura": [
+    26.7,
+    35.5
+  ],
+  "pulgar_mcp": [
+    12.2,
+    18.4
+  ],
+  "pulgar_ip": [
+    11.0,
+    41.2
+  ],
+  "pulgar_adentro": [
+    -31.2,
+    54.8
+  ]
+}

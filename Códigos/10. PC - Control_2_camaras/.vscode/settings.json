@@ -1,0 +1,5 @@
+{
+  // Mismo entorno que la version 1 (creado por instalar.ps1, fuera de OneDrive)
+  "python.defaultInterpreterPath": "${userHome}/venvs/mano_camara/Scripts/python.exe",
+  "python.terminal.activateEnvironment": true
+}

@@ -1,0 +1,39 @@
+{
+  // Ctrl+F5 (o F5) en VS Code. Cerrar antes cualquier monitor serie de COM4
+  // y la version 1 si esta abierta (las camaras no se pueden abrir dos veces).
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "2 camaras -> mano (COM4)",
+      "type": "debugpy",
+      "request": "launch",
+      // Fijo el entorno: abriendo el workspace, VS Code puede elegir el Python del sistema
+      "python": "${userHome}/venvs/mano_camara/Scripts/python.exe",
+      "program": "${workspaceFolder}/control_2_camaras.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "2 camaras sin la mano",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${userHome}/venvs/mano_camara/Scripts/python.exe",
+      "program": "${workspaceFolder}/control_2_camaras.py",
+      "args": ["--sin-serial"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      // Para ver el programa sin la ZV-1, la GoPro ni la mano: usa la camara 0
+      // (la de la notebook) como camara A
+      "name": "Probar con la camara de la notebook (sin la mano)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${userHome}/venvs/mano_camara/Scripts/python.exe",
+      "program": "${workspaceFolder}/control_2_camaras.py",
+      "args": ["--cam-a", "0", "--sin-serial"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    }
+  ]
+}

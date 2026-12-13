@@ -1,0 +1,3 @@
+# Modelo de MediaPipe: lo descarga instalar.ps1
+modelos/*.task
+__pycache__/
