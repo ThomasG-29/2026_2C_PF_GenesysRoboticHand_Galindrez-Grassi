@@ -65,7 +65,7 @@ El proyecto se enfoca en el diseño y materialización de una mano robótica que
  
 **Objetivo general:** diseñar, construir y poner en funcionamiento un prototipo de mano robótica antropomórfica de cinco dedos y muñeca, accionada por tendones, que copie en tiempo real los movimientos de la mano de un operador medidos con un guante sensorizado y transmitidos de forma inalámbrica.
  
-> [!NOTE]
+> [!NOTA]
 > Este dispositivo en completo está orientado para poder realizar trabajos en **entornos peligrosos o difíciles de acceder**, en los cuales la habilidad manual de una persona sea importante, permitiendo entonces la conservación de esta.
  
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
@@ -89,7 +89,7 @@ Esto puede ser de utilidad, por ejemplo, en espacios confinados en donde el acce
 |:---:|:---:|:---:|:---:|
 | Reactores nucleares y sectores con radiación | Ambientes con presencia de gases tóxicos | Temperaturas muy bajas o muy elevadas | Cualquier sector donde peligre la salud o la vida de las personas |
  
-> [!TIP]
+> [!]
 > La idea central es que manejar el robot sea **tan natural como mover la propia mano** y que no haga falta aprender botones ni comandos.
  
 ### Funcionamiento
@@ -263,7 +263,7 @@ Los valores son grados de comando al servo, medidos sobre la mano armada. Supera
  
 </details>
  
-### Firmware
+### Programas
  
 Hay dos programas en C++ (framework Arduino para ESP32), uno por equipo. Ambos comparten el archivo `paquete.h`, que define los paquetes ESP-NOW y debe ser idéntico en los dos.
  
