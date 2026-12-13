@@ -62,7 +62,9 @@
 //   mp     : lo mismo que m pero PASO A PASO: cada postura se toma al enviar n (promedia 2 s)
 //   ma     : como mp pero SOLO ADELANTE (centro, adelante, centro): el centro y el adelante se
 //            vuelven a medir y los costados quedan como estaban
-//   x      : quitar la compensacion de muneca (cada flex por separado)
+//   x      : quitar la compensacion de muneca (cada flex por separado). OJO: X MAYUSCULA sola es
+//            otra cosa: servos sueltos en modo camara (la manda la tecla X del programa de la PC)
+//   vc 200 : modo camara: velocidad maxima siguiendo a la camara (grados/s, 20 a 600)
 //   q1, q2 : acople pulgar -> muneca: q1 con el pulgar junto, q2 con el pulgar abierto al maximo (muneca
 //            quieta y derecha). Resta lo que abrir el pulgar le cambia a los flex 6, 7 y 8. q0 la quita
 //   u      : ver el acople muneca -> abducciones (se mide solo con m / mp); u0 lo quita
@@ -106,6 +108,24 @@
 //           al guante en que fase esta (PaqueteMano) y el LED lo muestra:
 //           lento = mano abierta y quieta, rapido = hacer el movimiento que
 //           sigue, doble destello = separar los dedos.
+//
+// PAGINA WEB DEL GUANTE (esta copia "Web"; ver PAGINA WEB mas abajo):
+//   - cada 500 ms (200 ms calibrando) le manda al guante la tension de los servos,
+//     el estado de la proteccion, que esta haciendo la mano, los paquetes
+//     recibidos/perdidos y en que paso de la calibracion esta (la pagina guia la
+//     calibracion con eso: que hacer con la mano y la muneca, y cuanto falta)
+//   - le devuelve al guante sus mensajes (todo menos el historial RECIBIDO y
+//     las lineas del modo ajuste) para verlos en la consola de la pagina
+//
+// MODO CAMARA (boton CAMARA de la pagina; ver MODO CAMARA mas abajo): es el programa
+// "9. Mano - ESP32 Control_camara" metido aca. La mano deja de seguir a los sensores del
+// guante y sigue a la PC ("10. PC - Control_2_camaras"), que manda por el USB de este ESP32
+// una linea por cuadro: "C a0 a1 ... a14" (15 angulos, en el orden de las salidas del PCA).
+// Con el boton GUANTE vuelve a seguir al guante (pasando por HOME) y los cuadros de la
+// camara se ignoran. En modo camara siguen andando la PARADA y el HOME del guante (boton o
+// pagina), la proteccion por baja tension y h; la calibracion y t no (no hay guante que leer).
+// Desde la PC: 0 = HOME (y vuelve a prender los servos sueltos), X (mayuscula) = servos
+// sueltos. Cada segundo se le manda a la PC "#E cps=30 v=5.08 est=ACTIVO err=0".
 // =====================================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -115,6 +135,51 @@
 #include <Adafruit_PWMServoDriver.h>
 #include <Preferences.h>
 #include "paquete.h"
+
+// =====================================================
+// CONSOLA: todo lo que se imprime sale por el monitor serie (igual que antes)
+// y ademas cada linea se guarda para mandarsela al guante (PaqueteTexto), salvo
+// las del historial ("RECIBIDO ...") y las del modo ajuste ("AJUSTE ...").
+// Se mandan desde loop() (enviarTextosAlGuante): si se imprime mas rapido de lo
+// que se manda, se pierden las mas viejas.
+// =====================================================
+#define TEXTOS_GUARDADOS 24
+
+class Consola : public Print {
+public:
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *buf, size_t n) override {
+    Serial.write(buf, n);
+    for (size_t i = 0; i < n; i++) guardar(buf[i]);
+    return n;
+  }
+  // Linea mas vieja sin mandar (NULL si no hay)
+  const char *proxima() { return leidas == escritas ? NULL : lineas[leidas % TEXTOS_GUARDADOS]; }
+  void mandada() { if (leidas != escritas) leidas++; }
+  void descartar() { leidas = escritas; }
+private:
+  char lineas[TEXTOS_GUARDADOS][TEXTO_LARGO];
+  char actual[TEXTO_LARGO];
+  uint16_t largo = 0;
+  uint32_t escritas = 0, leidas = 0;
+  void guardar(char c) {
+    if (c == '\r') return;
+    if (c != '\n') {
+      if (largo < TEXTO_LARGO - 1) actual[largo++] = c;
+      return;
+    }
+    actual[largo] = 0;
+    bool vacia = true;
+    for (uint16_t k = 0; k < largo; k++) if (actual[k] != ' ') { vacia = false; break; }
+    if (!vacia && strncmp(actual, "RECIBIDO", 8) != 0 && strncmp(actual, "AJUSTE", 6) != 0) {
+      memcpy(lineas[escritas % TEXTOS_GUARDADOS], actual, largo + 1);
+      escritas++;
+      if (escritas - leidas > TEXTOS_GUARDADOS) leidas = escritas - TEXTOS_GUARDADOS;
+    }
+    largo = 0;
+  }
+};
+Consola consola;
 
 // =====================================================
 // SERVOS
@@ -562,6 +627,11 @@ bool fallaTension = false;      // tension critica: en HOME hasta rearmar con h
 bool servosApagados = false;    // tension de corte: PWM apagado (servos sueltos)
 bool avisoTension = false;
 
+// Modo camara (pagina del guante): no sigue a los sensores del guante, sigue a la PC (ver MODO CAMARA)
+bool modoCamara = false;
+bool sueltosCamara = false;       // tecla X de la PC: servos sin pulso hasta el proximo 0
+enum { CAM_HOME, CAM_ACTIVO } camEstado = CAM_HOME;
+
 // Bateria del guante (la decide el transmisor)
 bool bateriaGuanteBaja = false;   // en HOME hasta que el guante avise que se cargo
 uint16_t bateriaGuante_mV = 0;    // 0 = el guante no puede medirla
@@ -592,6 +662,9 @@ uint64_t calSumaMuneca[3];   // R6, R7, R8 (para volver a tomar el centro de la 
 
 // Calibracion guiada
 enum { CAL_NO, CAL_ABIERTA, CAL_CERRADA, CAL_SEPARAR, CAL_MUNECA } calEstado = CAL_NO;
+// Pasos para la pagina del guante: c = 3, m = 7, boton CAL = 3 + 7 (la muneca sigue numerando)
+uint8_t calPasoBase = 0, calPasosTotal = 0;
+bool munecaDesdeCompleta = false;   // la muneca arranca despues de los dedos (boton CAL)
 uint32_t calInicio = 0, calUltimoAviso = 0;
 bool calCompleta = false;   // boton del guante: al terminar los dedos sigue con la muneca (como m)
 float calMax[CANT_CANALES], calMin[CANT_CANALES];
@@ -691,7 +764,7 @@ void escribirNudilloPulgar(float nudillo, float apertura) {
 }
 
 void escribirServo(int i, float angulo) {
-  if (servosApagados) return;   // corte por baja tension: nada mueve los servos
+  if (servosApagados || sueltosCamara) return;   // corte por baja tension o X de la PC: nada mueve los servos
   const ServoDedo &s = SERVOS[i];
   if (s.canal == SERVO_DESACTIVADO) return;
   if (s.canal == CANAL_MUNECA) { escribirMuneca(i, angulo); return; }
@@ -777,17 +850,17 @@ void revisarPCA() {
   if (mode1 < 0 || prescale < 0) {
     if (ahora - tAvisoNoResponde > 5000) {
       tAvisoNoResponde = ahora;
-      Serial.println(">>> PCA9685: NO RESPONDE por I2C: revisar SDA (GPIO21), SCL (GPIO22), VCC y GND del PCA9685");
+      consola.println(">>> PCA9685: NO RESPONDE por I2C: revisar SDA (GPIO21), SCL (GPIO22), VCC y GND del PCA9685");
     }
     return;
   }
   if (!(mode1 & (PCA_MODE1_SLEEP | PCA_MODE1_EXTCLK)) && prescale == prescaleEsperado) return;
 
   reiniciosPCA++;
-  Serial.printf(">>> PCA9685 SE REINICIO (MODE1 0x%02X, prescale %d en vez de %d): se vuelve a configurar."
+  consola.printf(">>> PCA9685 SE REINICIO (MODE1 0x%02X, prescale %d en vez de %d): se vuelve a configurar."
                 " Revisar su alimentacion VCC/GND (bajones)\n", mode1, prescale, prescaleEsperado);
   configurarPCA();
-  if (servosApagados) {
+  if (servosApagados || sueltosCamara) {
     for (int canal = 0; canal < CANT_SALIDAS_PCA; canal++) pca.setPWM(canal, 0, 4096);
   } else {
     for (int i = 0; i < CANT_CANALES; i++) escribirServo(i, anguloServo[i]);
@@ -817,7 +890,7 @@ void escribirTodosEnHomeDeAUno() {
 }
 
 void irAHome(bool manual) {
-  if (!enHome) Serial.println(manual ? ">>> HOME: la mano va a HOME y se queda ahi (h para seguir al guante)"
+  if (!enHome) consola.println(manual ? ">>> HOME: la mano va a HOME y se queda ahi (h para seguir al guante)"
                                      : ">>> HOME: la mano vuelve a HOME");
   enHome = true;
   homeManual = manual;
@@ -832,6 +905,7 @@ void actualizarHome() {
   float paso = VELOCIDAD_HOME * (ahora - tAnterior) / 1000.0f;
   tAnterior = ahora;
   if (!enHome || paradaEmergencia) return;   // parada: quietos aunque no hayan llegado a HOME
+  if (modoCamara) return;                    // en modo camara los servos los mueve actualizarCamara()
 
   bool todosEnHome = true;
   for (int i = 0; i < CANT_CANALES; i++) {
@@ -847,16 +921,17 @@ void actualizarHome() {
   if (!todosEnHome) { tEnHome = 0; return; }
   if (tEnHome == 0) {
     tEnHome = ahora;
-    Serial.println(">>> HOME: mano en posicion de HOME");
+    consola.println(">>> HOME: mano en posicion de HOME");
   }
 
   // Sigue al guante solo si hay senal, ya se calibro el inicio y paso la espera
   // (con falla de tension se queda en HOME hasta rearmar con h; con la bateria
   // del guante baja, hasta que el guante avise que se cargo)
-  bool guanteListo = hayDatos && !calibrandoInicio && !esperandoCero && !sinSenalAvisado && !bateriaGuanteBaja;
+  bool guanteListo = hayDatos && !calibrandoInicio && !esperandoCero && !sinSenalAvisado && !bateriaGuanteBaja
+                     && !modoCamara;
   if (!homeManual && !homeBoton && !fallaTension && guanteListo && ahora - tEnHome >= ESPERA_HOME_MS) {
     enHome = false;
-    Serial.println(">>> Siguiendo al guante");
+    consola.println(">>> Siguiendo al guante");
   }
 }
 
@@ -879,6 +954,7 @@ void apagarServos() {
 // quedaron mientras estuvieron sueltos)
 void encenderServosEnHome() {
   servosApagados = false;
+  sueltosCamara = false;
   escribirTodosEnHomeDeAUno();
   tUltimoRx = millis();   // la pausa no cuenta como SIN SENAL
 }
@@ -886,13 +962,13 @@ void encenderServosEnHome() {
 // Comando h con falla de tension: solo rearma si la tension se recupero
 bool rearmarTension() {
   if (tension < TENSION_RECUPERADA) {
-    Serial.printf(">>> TENSION: %.2f V, todavia baja (hace falta mas de %.1f V). No se rearma.\n",
+    consola.printf(">>> TENSION: %.2f V, todavia baja (hace falta mas de %.1f V). No se rearma.\n",
                   tension, TENSION_RECUPERADA);
     return false;
   }
   if (servosApagados) encenderServosEnHome();
   fallaTension = false;
-  Serial.printf(">>> TENSION: rearmado con %.2f V\n", tension);
+  consola.printf(">>> TENSION: rearmado con %.2f V\n", tension);
   return true;
 }
 
@@ -912,10 +988,10 @@ void revisarTension() {
     if (tension >= TENSION_RECUPERADA) {
       divisorConectado = true;
       tBajoCritica = tBajoCorte = 0;
-      Serial.printf(">>> TENSION: fuente detectada (%.2f V): PROTECCION ACTIVA\n", tension);
+      consola.printf(">>> TENSION: fuente detectada (%.2f V): PROTECCION ACTIVA\n", tension);
     } else if (ahora - tAviso > 10000) {
       tAviso = ahora;
-      Serial.printf(">>> TENSION: %.2f V en GPIO%d (fuente apagada o divisor desconectado): PROTECCION DESACTIVADA"
+      consola.printf(">>> TENSION: %.2f V en GPIO%d (fuente apagada o divisor desconectado): PROTECCION DESACTIVADA"
                     " hasta detectar mas de %.1f V\n", tension, PIN_TENSION, TENSION_RECUPERADA);
     }
     return;
@@ -928,9 +1004,9 @@ void revisarTension() {
       apagarServos();
       fallaTension = true;
       irAHome(false);
-      Serial.printf(">>> TENSION DE CORTE: %.2f V (< %.1f V). SERVOS APAGADOS (sueltos, sin fuerza).\n",
+      consola.printf(">>> TENSION DE CORTE: %.2f V (< %.1f V). SERVOS APAGADOS (sueltos, sin fuerza).\n",
                     tension, TENSION_CORTE);
-      Serial.println(">>> Revisar la fuente. Con la tension recuperada, escribir h o apretar HOME en el guante para rearmar.");
+      consola.println(">>> Revisar la fuente. Con la tension recuperada, escribir h o apretar HOME en el guante para rearmar.");
     }
   } else {
     tBajoCorte = 0;
@@ -942,9 +1018,9 @@ void revisarTension() {
     if (!fallaTension && ahora - tBajoCritica >= TIEMPO_CRITICO_MS) {
       fallaTension = true;
       irAHome(false);
-      Serial.printf(">>> TENSION CRITICA: %.2f V (< %.1f V). La mano deja de seguir al guante y va a HOME.\n",
+      consola.printf(">>> TENSION CRITICA: %.2f V (< %.1f V). La mano deja de seguir al guante y va a HOME.\n",
                     tension, TENSION_CRITICA);
-      Serial.println(">>> Revisar la fuente. Con la tension recuperada, escribir h o apretar HOME en el guante para rearmar.");
+      consola.println(">>> Revisar la fuente. Con la tension recuperada, escribir h o apretar HOME en el guante para rearmar.");
     }
   } else {
     tBajoCritica = 0;
@@ -953,7 +1029,7 @@ void revisarTension() {
   // Aviso (con histeresis para no repetirlo)
   if (!avisoTension && tension < TENSION_AVISO) {
     avisoTension = true;
-    Serial.printf(">>> TENSION BAJA: %.2f V (los servos pierden fuerza por debajo de 4.8 V)\n", tension);
+    consola.printf(">>> TENSION BAJA: %.2f V (los servos pierden fuerza por debajo de 4.8 V)\n", tension);
   } else if (avisoTension && tension > TENSION_AVISO + 0.1f) {
     avisoTension = false;
   }
@@ -963,12 +1039,275 @@ void revisarTension() {
     if (!tRecuperada) tRecuperada = ahora;
     if (!avisoRecuperada && ahora - tRecuperada >= TIEMPO_RECUPERADA_MS) {
       avisoRecuperada = true;
-      Serial.printf(">>> TENSION recuperada (%.2f V): escribir h o apretar HOME en el guante para rearmar\n", tension);
+      consola.printf(">>> TENSION recuperada (%.2f V): escribir h o apretar HOME en el guante para rearmar\n", tension);
     }
   } else {
     tRecuperada = 0;
     avisoRecuperada = false;
   }
+}
+
+// =====================================================
+// MODO CAMARA (lo que hacia "9. Mano - ESP32 Control_camara", ahora dentro del receptor)
+// =====================================================
+// Se elige con el boton CAMARA de la pagina del guante (llega en cada paquete: p.modoCamara).
+// La PC ("10. PC - Control_2_camaras", Python + MediaPipe) manda por el USB de este ESP32
+// (115200) una linea por cuadro con los 15 angulos de COMANDO:
+//     C a0 a1 a2 ... a14\n        (grados, en el orden de las salidas del PCA9685)
+// Aca solo se recorta cada valor a los limites de la articulacion y cada servo va hacia el
+// suyo con una rampa (velocidad maxima, comando vc). Si dejan de llegar cuadros por mas de
+// TIMEOUT_CAMARA_MS (se perdio la mano, se cerro el programa, se desenchufo el USB) la mano
+// vuelve despacio a HOME y espera ahi.
+// Muneca: la PC ya manda el angulo de cada servo (mcb y mcf, la mezcla se hace en Python); se
+// recortan a LIMITE_MUNECA_MIN/MAX y los dos se mueven sincronizados (llegan juntos, asi el
+// diferencial no mezcla un movimiento con el otro).
+// Los angulos quedan en anguloServo[] (y anguloMunecaA/B), los mismos que usa el guante: al
+// cambiar de modo la mano arranca desde donde esta, sin saltos.
+// En modo camara: PARADA del guante -> quieta donde esta; HOME del guante o h -> HOME y no sigue
+// a la camara hasta liberarlo; tension critica -> HOME, de corte -> servos sueltos (se rearma
+// con h, HOME del guante o 0 de la PC). La bateria baja del guante no bloquea la camara.
+#define CAM_VELOCIDAD_INICIAL 200.0f   // grados/s siguiendo a la camara (comando vc)
+#define CAM_VELOCIDAD_MIN     20.0f
+#define CAM_VELOCIDAD_MAX     600.0f
+#define TIMEOUT_CAMARA_MS     2000     // sin cuadros por mas de esto: HOME
+#define PERIODO_ESTADO_PC_MS  1000     // linea "#E ..." para el programa de la PC
+#define MUNECA_POR_CAMARA     true     // false: la muneca queda fija en el centro (90)
+
+// Limites de cada articulacion en modo camara: los de "9. Mano - ESP32 Control_camara" (medidos
+// a mano el 2026-12-02), salvo el lado estirado, que es el mismo que con el guante: F1 y F3 desde
+// ESTIRADO_DEDOS (en 0 algunos servos se movian solos) y la apertura del pulgar desde 25 (en 15
+// chocaba con la palma). El HOME es el mismo que con el guante (anguloHome de SERVOS[]).
+typedef struct {
+  const char *codigo;
+  uint8_t canal;          // salida del PCA9685 (= posicion del angulo en la linea "C ...")
+  float minimo, maximo;
+} MotorCamara;
+const MotorCamara MOTORES_CAMARA[] = {
+  {"if3",   0, ESTIRADO_DEDOS,  90},
+  {"if1",   1, ESTIRADO_DEDOS, 160},
+  {"if4",   2,  0, 150},                                   // max sin medir
+  {"pf3",   3, 30, 115},
+  {"pf1",   4, ESTIRADO_DEDOS, 140},
+  {"pf4",   5, 25,  95},
+  {"mf3",   6, ESTIRADO_DEDOS,  90},
+  {"mf1",   7, ESTIRADO_DEDOS, 140},
+  {"af3",   8, ESTIRADO_DEDOS,  85},
+  {"af1",   9, ESTIRADO_DEDOS, 130},
+  {"mnf3", 10, ESTIRADO_DEDOS,  90},
+  {"mnf1", 11, ESTIRADO_DEDOS, 130},
+  {"mnf4", 12, 50, 150},                                   // max sin medir
+  {"mcb",  13, LIMITE_MUNECA_MIN, LIMITE_MUNECA_MAX},      // muneca (diferencial)
+  {"mcf",  14, LIMITE_MUNECA_MIN, LIMITE_MUNECA_MAX},
+};
+#define CANT_MOTORES_CAMARA 15
+static_assert(sizeof(MOTORES_CAMARA) / sizeof(MOTORES_CAMARA[0]) == CANT_MOTORES_CAMARA,
+              "la linea de la camara trae 15 angulos");
+#define CAM_PF3 3
+#define CAM_PF1 4
+#define CAM_PF4 5
+#define CAM_MCB 13
+#define CAM_MCF 14
+
+int8_t servoDeCamara[CANT_MOTORES_CAMARA];   // indice en SERVOS[] de cada motor (-1: muneca)
+float camObjetivo[CANT_MOTORES_CAMARA];
+float camVelocidad = CAM_VELOCIDAD_INICIAL;
+bool camHomeApertura = false;   // HOME: la apertura del pulgar vuelve cuando el pulgar ya esta extendido
+uint32_t camTUltimoCuadro = 0, camCuadrosSeg = 0, camErrores = 0, camCuadrosEnGuante = 0;
+
+// Busca el canal de SERVOS[] que mueve cada salida del PCA (se llama en setup)
+void prepararCamara() {
+  for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
+    servoDeCamara[k] = -1;
+    if (k == CAM_MCB || k == CAM_MCF) continue;
+    for (int i = 0; i < CANT_CANALES; i++)
+      if (SERVOS[i].canal == MOTORES_CAMARA[k].canal) servoDeCamara[k] = i;
+    if (servoDeCamara[k] < 0)
+      consola.printf(">>> MODO CAMARA: la salida %d del PCA (%s) no tiene servo en SERVOS[]: no se mueve\n",
+                    MOTORES_CAMARA[k].canal, MOTORES_CAMARA[k].codigo);
+  }
+}
+
+float camActual(int k) {
+  if (k == CAM_MCB) return anguloMunecaA;
+  if (k == CAM_MCF) return anguloMunecaB;
+  return servoDeCamara[k] >= 0 ? anguloServo[servoDeCamara[k]] : 0;
+}
+
+float camHome(int k) {
+  if (k == CAM_MCB || k == CAM_MCF) return CENTRO_MUNECA;   // HOME de la muneca: los dos en 90
+  return servoDeCamara[k] >= 0 ? SERVOS[servoDeCamara[k]].anguloHome : MOTORES_CAMARA[k].minimo;
+}
+
+// Mueve los servos a los angulos v[] (solo los que cambiaron: menos trafico por I2C)
+void camEscribir(const float v[]) {
+  for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
+    int i = servoDeCamara[k];
+    if (i < 0 || v[k] == anguloServo[i]) continue;
+    anguloServo[i] = v[k];
+    escribirServo(i, v[k]);
+  }
+  if (v[CAM_MCB] == anguloMunecaA && v[CAM_MCF] == anguloMunecaB) return;
+  // Muneca: de los angulos de los dos servos se vuelve a adelante/lateral (la cuenta al reves de
+  // calcularServosMuneca) y escribirMuneca() manda los dos servos tal cual
+  float x = (v[CAM_MCB] - v[CAM_MCF]) / 2, y = (v[CAM_MCB] + v[CAM_MCF]) / 2 - CENTRO_MUNECA;
+  if (INVERTIR_ADELANTE) x = -x;
+  if (INVERTIR_LATERAL) y = -y;
+  anguloServo[FLEX_MUNECA_ADELANTE] = CENTRO_MUNECA + x;
+  anguloServo[FLEX_MUNECA_LATERAL] = CENTRO_MUNECA + y;
+  escribirServo(FLEX_MUNECA_ADELANTE, anguloServo[FLEX_MUNECA_ADELANTE]);
+}
+
+void camIrAHome() {
+  for (int k = 0; k < CANT_MOTORES_CAMARA; k++) camObjetivo[k] = camHome(k);
+  // Pulgar: primero se extiende; la apertura vuelve cuando nudillo y flexion llegaron
+  camObjetivo[CAM_PF4] = camActual(CAM_PF4);
+  camHomeApertura = true;
+  camEstado = CAM_HOME;
+}
+
+bool camPulgarExtendido() {
+  return camActual(CAM_PF3) < camHome(CAM_PF3) + 2.0f && camActual(CAM_PF1) < camHome(CAM_PF1) + 2.0f;
+}
+
+// En HOME por el boton HOME del guante, por h o por la tension: no sigue a la camara
+bool camBloqueada() { return fallaTension || servosApagados || homeBoton || homeManual; }
+
+// "C a0 a1 ... a14": devuelve false si no tiene los 15 numeros
+bool procesarCuadroCamara(const char *s) {
+  float v[CANT_MOTORES_CAMARA];
+  const char *p = s + 1;
+  for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
+    char *fin;
+    v[k] = strtof(p, &fin);
+    if (fin == p || isnan(v[k])) return false;
+    p = fin;
+  }
+  while (*p == ' ') p++;
+  if (*p != '\0') return false;
+
+  if (!modoCamara) { camCuadrosEnGuante++; return true; }   // modo guante: se ignora (avisa actualizarCamara)
+  camCuadrosSeg++;
+  camTUltimoCuadro = millis();
+  if (sueltosCamara || camBloqueada()) return true;   // quieta en HOME (o suelta) hasta liberarla
+  if (camEstado == CAM_HOME) consola.println(">>> MODO CAMARA: siguiendo a la camara");
+  camEstado = CAM_ACTIVO;
+  camHomeApertura = false;
+  for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
+    if (!MUNECA_POR_CAMARA && (k == CAM_MCB || k == CAM_MCF)) continue;
+    camObjetivo[k] = constrain(v[k], MOTORES_CAMARA[k].minimo, MOTORES_CAMARA[k].maximo);
+  }
+  return true;
+}
+
+// 0 de la PC (tecla H): HOME. Si los servos estaban sueltos (X de la PC o tension de corte) los
+// vuelve a prender (de a uno, en HOME: no se sabe donde quedaron)
+void comandoHomeCamara() {
+  if (!modoCamara) return;   // la PC tambien lo manda al cerrarse: en modo guante no hace nada
+  if (paradaEmergencia) {
+    consola.println(">>> PARADA DE EMERGENCIA activa: la mano no se mueve (soltar el boton del guante)");
+    return;
+  }
+  if (sueltosCamara) {
+    sueltosCamara = false;
+    if (!servosApagados) escribirTodosEnHomeDeAUno();
+  }
+  if (fallaTension && !rearmarTension()) return;
+  camIrAHome();
+  consola.println(">>> MODO CAMARA: HOME (vuelve a seguir a la camara con el proximo cuadro)");
+}
+
+// X de la PC: servos sueltos (sin pulso) hasta el proximo 0
+void comandoSueltosCamara() {
+  if (!modoCamara) {
+    consola.println(">>> X (servos sueltos) es para el modo camara. Para quitar la compensacion de muneca: x minuscula");
+    return;
+  }
+  sueltosCamara = true;
+  camEstado = CAM_HOME;
+  for (int canal = 0; canal < CANT_SALIDAS_PCA; canal++) pca.setPWM(canal, 0, 4096);
+  consola.println(">>> MODO CAMARA: servos sueltos (sin fuerza). 0 (tecla H en la PC) para volver");
+}
+
+// h en modo camara: HOME y quieta ahi; h otra vez: sigue a la camara. Tambien rearma la tension
+// y vuelve a prender los servos sueltos (igual que el 0 de la PC)
+void comandoHCamara() {
+  if (paradaEmergencia) {
+    consola.println(">>> PARADA DE EMERGENCIA activa: la mano no se mueve (soltar el boton del guante)");
+    return;
+  }
+  if (fallaTension || sueltosCamara) {
+    bool falla = fallaTension;
+    comandoHomeCamara();
+    if (falla && !fallaTension) homeManual = false;
+    return;
+  }
+  homeManual = !homeManual;
+  if (homeManual) {
+    camIrAHome();
+    consola.println(">>> HOME: la mano va a HOME y se queda ahi (h otra vez: sigue a la camara)");
+  } else {
+    consola.println(homeBoton ? ">>> HOME: sigue en HOME por el boton del guante (apretarlo para seguir a la camara)"
+                              : ">>> HOME: vuelve a seguir a la camara");
+  }
+}
+
+// Se llama seguido desde loop(): en modo camara mueve los servos hacia lo que pide la PC
+void actualizarCamara() {
+  static uint32_t tAnterior = 0, tEstadoPC = 0, tAvisoGuante = 0;
+  uint32_t ahora = millis();
+
+  if (!modoCamara) {
+    tAnterior = ahora;
+    // Llegan cuadros pero la mano esta en modo guante: avisar (cada 5 s)
+    if (camCuadrosEnGuante && ahora - tAvisoGuante > 5000) {
+      tAvisoGuante = ahora;
+      consola.printf(">>> Llegan cuadros de la camara (PC) pero la mano esta en MODO GUANTE: se ignoran"
+                    " (elegir CAMARA en la pagina del guante)\n");
+      camCuadrosEnGuante = 0;
+    }
+    return;
+  }
+
+  if (camEstado == CAM_ACTIVO && camBloqueada()) camIrAHome();
+  if (camEstado == CAM_ACTIVO && ahora - camTUltimoCuadro > TIMEOUT_CAMARA_MS) {
+    consola.printf(">>> MODO CAMARA: sin cuadros de la PC por mas de %d ms: HOME (esperando a la PC)\n",
+                  TIMEOUT_CAMARA_MS);
+    camIrAHome();
+  }
+
+  // Estado para el programa de la PC (lo muestra en pantalla). Va solo por el USB (no a la pagina)
+  if (ahora - tEstadoPC >= PERIODO_ESTADO_PC_MS) {
+    float seg = (ahora - tEstadoPC) / 1000.0f;
+    tEstadoPC = ahora;
+    const char *est = servosApagados ? "CORTE" : sueltosCamara ? "SUELTOS" : paradaEmergencia ? "PARADA"
+                    : camEstado == CAM_ACTIVO ? "ACTIVO" : "HOME";
+    Serial.printf("#E cps=%.0f v=%.2f est=%s err=%lu\n", camCuadrosSeg / seg, divisorConectado ? tension : 0.0f,
+                  est, (unsigned long)camErrores);
+    camCuadrosSeg = 0;
+  }
+
+  if (ahora - tAnterior < PERIODO_SERVOS_MS) return;
+  float dt = min(ahora - tAnterior, (uint32_t)50) / 1000.0f;
+  tAnterior = ahora;
+  if (servosApagados || sueltosCamara || paradaEmergencia) return;   // parada: quietos donde estan
+
+  float paso = (camEstado == CAM_HOME ? VELOCIDAD_HOME : camVelocidad) * dt;
+  float v[CANT_MOTORES_CAMARA];
+  for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
+    v[k] = camActual(k);
+    if (k != CAM_MCB && k != CAM_MCF) v[k] += constrain(camObjetivo[k] - v[k], -paso, paso);
+  }
+  // Muneca: el servo que mas tiene que recorrer va a "paso" y el otro en proporcion
+  float dB = camObjetivo[CAM_MCB] - v[CAM_MCB], dF = camObjetivo[CAM_MCF] - v[CAM_MCF];
+  float mayor = fmaxf(fabsf(dB), fabsf(dF));
+  float f = mayor <= paso ? 1.0f : paso / mayor;
+  v[CAM_MCB] += dB * f;
+  v[CAM_MCF] += dF * f;
+  if (camHomeApertura && camPulgarExtendido()) {
+    camObjetivo[CAM_PF4] = camHome(CAM_PF4);
+    camHomeApertura = false;
+  }
+  camEscribir(v);
 }
 
 // Cada paquete del guante solo fija hacia donde tiene que ir el servo
@@ -988,7 +1327,7 @@ void actualizarServos() {
   tAnterior = ahora;
   // En HOME manda actualizarHome(); con la parada de emergencia los servos se
   // quedan donde estan (el PCA9685 sigue mandando el ultimo pulso: hacen fuerza)
-  if (enHome || !hayObjetivo || paradaEmergencia) {
+  if (enHome || !hayObjetivo || paradaEmergencia || modoCamara) {
     for (int i = 0; i < CANT_CANALES; i++) moviendo[i] = false;
     return;
   }
@@ -1187,11 +1526,11 @@ void corregirAcoplePulgar(const float r[3], float out[3], float bpul) {
 
 void imprimirAcoplePulgar() {
   if (!acoplePulgarOk) {
-    Serial.println(">>> Acople pulgar -> muneca: SIN compensar (q1 pulgar junto, q2 pulgar abierto, muneca quieta)");
+    consola.println(">>> Acople pulgar -> muneca: SIN compensar (q1 pulgar junto, q2 pulgar abierto, muneca quieta)");
     return;
   }
   float b = (float)rDoblado[CANAL_APERTURA_PULGAR] - (float)rPlano[CANAL_APERTURA_PULGAR];
-  Serial.printf(">>> Acople pulgar -> muneca: con el pulgar abierto del todo se resta R6 %+.0f  R7 %+.0f  R8 %+.0f"
+  consola.printf(">>> Acople pulgar -> muneca: con el pulgar abierto del todo se resta R6 %+.0f  R7 %+.0f  R8 %+.0f"
                 " (q0 = quitar)\n", acoplePulgar.coef[0] * b, acoplePulgar.coef[1] * b, acoplePulgar.coef[2] * b);
 }
 
@@ -1200,35 +1539,35 @@ void revisarTomaAcople() {
   if (!acopleToma || millis() - acopleTomaInicio < ACOPLE_TOMA_MS) return;
   int toma = acopleToma;
   acopleToma = 0;
-  if (acopleCant < 5) { Serial.println(">>> ACOPLE PULGAR: no llegaron datos del guante"); return; }
+  if (acopleCant < 5) { consola.println(">>> ACOPLE PULGAR: no llegaron datos del guante"); return; }
   float R[3], B = acopleSumaB / acopleCant;
   for (int k = 0; k < 3; k++) R[k] = acopleSumaR[k] / acopleCant;
   if (toma == 1) {
     for (int k = 0; k < 3; k++) acopleR1[k] = R[k];
     acopleB1 = B;
     acopleTieneQ1 = true;
-    Serial.printf(">>> ACOPLE PULGAR: pulgar junto tomado (Bpul %.0f | R6 %.0f R7 %.0f R8 %.0f)."
+    consola.printf(">>> ACOPLE PULGAR: pulgar junto tomado (Bpul %.0f | R6 %.0f R7 %.0f R8 %.0f)."
                   " Ahora abrir el pulgar al maximo, muneca quieta, y q2\n", B, R[0], R[1], R[2]);
     return;
   }
-  if (!acopleTieneQ1) { Serial.println(">>> ACOPLE PULGAR: primero q1 (pulgar junto)"); return; }
+  if (!acopleTieneQ1) { consola.println(">>> ACOPLE PULGAR: primero q1 (pulgar junto)"); return; }
   float dB = B - acopleB1;
-  Serial.printf(">>> ACOPLE PULGAR: Bpul %+.0f | R6 %+.0f  R7 %+.0f  R8 %+.0f\n", dB, R[0] - acopleR1[0],
+  consola.printf(">>> ACOPLE PULGAR: Bpul %+.0f | R6 %+.0f  R7 %+.0f  R8 %+.0f\n", dB, R[0] - acopleR1[0],
                 R[1] - acopleR1[1], R[2] - acopleR1[2]);
   if (fabsf(dB) < ACOPLE_MIN_CUENTAS) {
-    Serial.printf(">>> El pulgar casi no se movio (Bpul %+.0f, hace falta %d): no se guarda\n", dB, ACOPLE_MIN_CUENTAS);
+    consola.printf(">>> El pulgar casi no se movio (Bpul %+.0f, hace falta %d): no se guarda\n", dB, ACOPLE_MIN_CUENTAS);
     return;
   }
   float sentido = (float)rDoblado[CANAL_APERTURA_PULGAR] - (float)rPlano[CANAL_APERTURA_PULGAR];
   if (dB * sentido <= 0) {
-    Serial.println(">>> Bpul se movio al reves que al abrir el pulgar en la calibracion: no se guarda (repetir q1 y q2)");
+    consola.println(">>> Bpul se movio al reves que al abrir el pulgar en la calibracion: no se guarda (repetir q1 y q2)");
     return;
   }
   for (int k = 0; k < 3; k++) acoplePulgar.coef[k] = (R[k] - acopleR1[k]) / dB;
   acoplePulgarOk = true;
   memoria.putBytes("acoplePul", &acoplePulgar, sizeof(acoplePulgar));
   memoria.putBool("acoplePulOk", true);
-  Serial.println(">>> ACOPLE PULGAR: guardado");
+  consola.println(">>> ACOPLE PULGAR: guardado");
   imprimirAcoplePulgar();
 }
 
@@ -1283,16 +1622,16 @@ float arrastreMuneca(int j, float f, float s) {
 
 void imprimirAcopleMuneca() {
   if (!acopleMunecaOk) {
-    Serial.println(">>> Acople muneca -> abducciones: SIN compensar (se mide con la calibracion de muneca m / mp)");
+    consola.println(">>> Acople muneca -> abducciones: SIN compensar (se mide con la calibracion de muneca m / mp)");
     return;
   }
-  Serial.println(">>> Acople muneca -> abducciones (cuentas que se restan con la muneca al maximo; u0 = quitar):");
+  consola.println(">>> Acople muneca -> abducciones (cuentas que se restan con la muneca al maximo; u0 = quitar):");
   const char *nombres[] = {"", "adelante", "menique", "pulgar"};
   for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++) {
-    Serial.printf(">>>   %-9s", nombres[k]);
+    consola.printf(">>>   %-9s", nombres[k]);
     for (int j = 0; j < CANT_ACOPLE_MUNECA; j++)
-      Serial.printf("  %s %+6.0f", SERVOS[CANALES_ACOPLE_MUNECA[j] - 1].etiqueta, acopleMuneca.cambio[k][j]);
-    Serial.println();
+      consola.printf("  %s %+6.0f", SERVOS[CANALES_ACOPLE_MUNECA[j] - 1].etiqueta, acopleMuneca.cambio[k][j]);
+    consola.println();
   }
 }
 
@@ -1337,15 +1676,15 @@ void barrerServo(int i, int desde, int hasta) {
 void probarServo(int i) {
   const ServoDedo &s = SERVOS[i];
   if (s.canal == SERVO_DESACTIVADO) {
-    Serial.printf(">>> %s (canal %d) esta DESACTIVADO (sin calibrar): ver SERVOS[]\n", s.nombre, i + 1);
+    consola.printf(">>> %s (canal %d) esta DESACTIVADO (sin calibrar): ver SERVOS[]\n", s.nombre, i + 1);
     return;
   }
   if (esBidireccional(i))
-    Serial.printf(">>> Prueba %s (canal %d, PCA %s): %d -> %d -> %d -> %d -> %d grados\n",
+    consola.printf(">>> Prueba %s (canal %d, PCA %s): %d -> %d -> %d -> %d -> %d grados\n",
                   s.nombre, i + 1, textoPCA(i), s.anguloPlano, s.anguloDoblado, s.anguloPlano,
                   s.anguloOtroLado, s.anguloPlano);
   else
-    Serial.printf(">>> Prueba %s (canal %d, PCA %s): %d -> %d -> %d grados\n",
+    consola.printf(">>> Prueba %s (canal %d, PCA %s): %d -> %d -> %d grados\n",
                   s.nombre, i + 1, textoPCA(i), s.anguloPlano, s.anguloDoblado, s.anguloPlano);
   barrerServo(i, s.anguloPlano, s.anguloDoblado);
   delay(400);
@@ -1428,16 +1767,16 @@ void avanzarAutoCero() {
 }
 
 void imprimirAutoCero() {
-  Serial.printf(">>> Correccion automatica de deriva: %s (e0 = apagar, e1 = prender)\n", autoCero ? "PRENDIDA" : "APAGADA");
-  Serial.print(">>>  ");
+  consola.printf(">>> Correccion automatica de deriva: %s (e0 = apagar, e1 = prender)\n", autoCero ? "PRENDIDA" : "APAGADA");
+  consola.print(">>>  ");
   for (int i = 0; i < CANT_CANALES; i++) {
     if (!esAutoCero(i)) continue;
     float rango = (float)rDoblado[i] - (float)rPlano[i];
-    Serial.printf(" %s %+.0f%%", SERVOS[i].etiqueta, 100 * autoDesvio[i] / rango);
+    consola.printf(" %s %+.0f%%", SERVOS[i].etiqueta, 100 * autoDesvio[i] / rango);
   }
-  Serial.println("  (del recorrido; + = el estirado se corrio hacia doblado)");
+  consola.println("  (del recorrido; + = el estirado se corrio hacia doblado)");
   if (munecaCalibrada)
-    Serial.printf(">>>   muneca: recentrado automatico %s, centro actual R6/R7/R8 %.0f/%.0f/%.0f\n",
+    consola.printf(">>>   muneca: recentrado automatico %s, centro actual R6/R7/R8 %.0f/%.0f/%.0f\n",
                   autoCero ? "PRENDIDO" : "APAGADO", muneca.centro[M6], muneca.centro[M7], muneca.centro[M8]);
 }
 
@@ -1471,7 +1810,7 @@ bool recentrarMuneca(const float medido[3]) {
   for (int k = 0; k < 3; k++) x[k] = medido[k] - muneca.centro[k];
   posturaMuneca(x, f, s);
   if (f > 0.5f || fabsf(s) > 0.5f) {
-    Serial.printf(">>> La muneca parece doblada (adelante %.0f%%, costado %+.0f%%): se deja el centro guardado\n",
+    consola.printf(">>> La muneca parece doblada (adelante %.0f%%, costado %+.0f%%): se deja el centro guardado\n",
                   100 * f, 100 * s);
     return false;
   }
@@ -1529,10 +1868,10 @@ void cargarCalibracion() {
     for (int i = 0; i < CANT_CANALES; i++)
       if (!otroLadoValido(i)) rOtroLado[i] = otroLadoInicial(rPlano[i]);
     if (canalesGuardados < CANT_CANALES)
-      Serial.printf("Calibracion guardada de %d canales: los canales %d a %d estan SIN CALIBRAR (hacer c)\n",
+      consola.printf("Calibracion guardada de %d canales: los canales %d a %d estan SIN CALIBRAR (hacer c)\n",
                     canalesGuardados, canalesGuardados + 1, CANT_CANALES);
   }
-  Serial.println(ok ? "Calibracion cargada de la memoria." : "Sin calibracion guardada: valores por defecto.");
+  consola.println(ok ? "Calibracion cargada de la memoria." : "Sin calibracion guardada: valores por defecto.");
 
   cargarAcoplePulgar();
   cargarAcopleMuneca();
@@ -1541,28 +1880,28 @@ void cargarCalibracion() {
     memoria.getBytes("muneca", &muneca, sizeof(muneca));
     munecaCalibrada = true;
   } else {
-    Serial.println("Muneca sin compensar (flex 6, 7 y 8): hacer la calibracion de muneca (m) con el guante puesto.");
+    consola.println("Muneca sin compensar (flex 6, 7 y 8): hacer la calibracion de muneca (m) con el guante puesto.");
   }
 }
 
 void imprimirMuneca() {
   if (!munecaCalibrada) {
-    Serial.println(">>> Muneca SIN compensar: cada flex mueve su servo (flex 7 pre-curvado: menique / centro / pulgar;"
+    consola.println(">>> Muneca SIN compensar: cada flex mueve su servo (flex 7 pre-curvado: menique / centro / pulgar;"
                    " el flex 8 no se usa). Calibrar con m.");
     return;
   }
   const ServoDedo &sl = SERVOS[FLEX_MUNECA_LATERAL];
-  Serial.println(">>> Muneca compensada (comando m), en ohm:        R6      R7      R8");
-  Serial.printf(">>>   centro                                  %6.0f  %6.0f  %6.0f\n",
+  consola.println(">>> Muneca compensada (comando m), en ohm:        R6      R7      R8");
+  consola.printf(">>>   centro                                  %6.0f  %6.0f  %6.0f\n",
                 muneca.centro[M6], muneca.centro[M7], muneca.centro[M8]);
   const char *nombres[] = {"", "adelante", "costado menique", "costado pulgar"};
   for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++) {
-    Serial.printf(">>>   %-16s (cambio)               %+6.0f  %+6.0f  %+6.0f", nombres[k],
+    consola.printf(">>>   %-16s (cambio)               %+6.0f  %+6.0f  %+6.0f", nombres[k],
                   muneca.cambio[k][M6], muneca.cambio[k][M7], muneca.cambio[k][M8]);
-    if (k == POSTURA_ADELANTE) Serial.printf("   -> adelante a %d gr", SERVOS[FLEX_MUNECA_ADELANTE].anguloDoblado);
-    else if (!costadoValido(muneca, k)) Serial.print("   -> NO SE USA (no se distingue de adelante)");
-    else Serial.printf("   -> lateral a %d gr", k == POSTURA_MENIQUE ? sl.anguloDoblado : sl.anguloOtroLado);
-    Serial.println();
+    if (k == POSTURA_ADELANTE) consola.printf("   -> adelante a %d gr", SERVOS[FLEX_MUNECA_ADELANTE].anguloDoblado);
+    else if (!costadoValido(muneca, k)) consola.print("   -> NO SE USA (no se distingue de adelante)");
+    else consola.printf("   -> lateral a %d gr", k == POSTURA_MENIQUE ? sl.anguloDoblado : sl.anguloOtroLado);
+    consola.println();
   }
 }
 
@@ -1577,44 +1916,44 @@ void cargarGanancia() {
 }
 
 void imprimirGanancia() {
-  Serial.print(">>> Ganancia (sensibilidad):");
+  consola.print(">>> Ganancia (sensibilidad):");
   bool alguna = false;
   for (int i = 0; i < CANT_CANALES; i++) {
     if (ganancia[i] == 1.0f) continue;
-    Serial.printf("  %d %s x%.2f (max con el %.0f%%)", i + 1, SERVOS[i].etiqueta, ganancia[i], 100.0f / ganancia[i]);
+    consola.printf("  %d %s x%.2f (max con el %.0f%%)", i + 1, SERVOS[i].etiqueta, ganancia[i], 100.0f / ganancia[i]);
     alguna = true;
   }
-  Serial.println(alguna ? "" : " ninguna (todos x1)");
+  consola.println(alguna ? "" : " ninguna (todos x1)");
 }
 
 void imprimirCompensacionPulgar() {
   if (!COMPENSAR_PULGAR) {
-    Serial.println(">>> Compensacion del pulgar: DESACTIVADA (COMPENSAR_PULGAR = false)");
+    consola.println(">>> Compensacion del pulgar: DESACTIVADA (COMPENSAR_PULGAR = false)");
     return;
   }
-  Serial.printf(">>> Compensacion del pulgar: K = %.3f (desde la apertura en %.0f; en 95 el nudillo se corre +%.0f)\n",
+  consola.printf(">>> Compensacion del pulgar: K = %.3f (desde la apertura en %.0f; en 95 el nudillo se corre +%.0f)\n",
                 kPulgar, APERTURA_PULGAR_MIN + ZONA_SIN_COMPENSACION, compensacionPulgar(95));
 }
 
 void imprimirCalibracion() {
-  Serial.println(">>> Calibracion (flex: lectura 10k^2/R, sube al doblar; potenciometros en cuentas del ADS):");
-  Serial.println(">>>   canal  sensor  servo       PCA   estirado -> gr    doblado -> gr    otro lado -> gr");
+  consola.println(">>> Calibracion (flex: lectura 10k^2/R, sube al doblar; potenciometros en cuentas del ADS):");
+  consola.println(">>>   canal  sensor  servo       PCA   estirado -> gr    doblado -> gr    otro lado -> gr");
   for (int i = 0; i < CANT_CANALES; i++) {
     const ServoDedo &s = SERVOS[i];
-    Serial.printf(">>>    %2d    %-5s   %-11s %5s %6lu -> %3d     %6lu -> %3d",
+    consola.printf(">>>    %2d    %-5s   %-11s %5s %6lu -> %3d     %6lu -> %3d",
                   i + 1, s.etiqueta, s.nombre, textoPCA(i), (unsigned long)rPlano[i], s.anguloPlano,
                   (unsigned long)rDoblado[i], s.anguloDoblado);
     if (esBidireccional(i))
-      Serial.printf("     %6lu -> %3d", (unsigned long)rOtroLado[i], s.anguloOtroLado);
-    if (s.canal == SERVO_DESACTIVADO) Serial.print("     (DESACTIVADO: sin calibrar)");
-    else if (esMunecaCompensada(i)) Serial.print("     (no se usa: muneca compensada, ver abajo)");
-    else if (rPlano[i] == rDoblado[i]) Serial.print("     (SIN CALIBRAR: servo quieto)");
-    Serial.println();
+      consola.printf("     %6lu -> %3d", (unsigned long)rOtroLado[i], s.anguloOtroLado);
+    if (s.canal == SERVO_DESACTIVADO) consola.print("     (DESACTIVADO: sin calibrar)");
+    else if (esMunecaCompensada(i)) consola.print("     (no se usa: muneca compensada, ver abajo)");
+    else if (rPlano[i] == rDoblado[i]) consola.print("     (SIN CALIBRAR: servo quieto)");
+    consola.println();
   }
   imprimirMuneca();
   imprimirAcoplePulgar();
   imprimirAcopleMuneca();
-  Serial.printf(">>> Muneca diferencial: A (mcb, PCA %d) = %.0f, B (mcf, PCA %d) = %.0f (limite %d-%d)\n",
+  consola.printf(">>> Muneca diferencial: A (mcb, PCA %d) = %.0f, B (mcf, PCA %d) = %.0f (limite %d-%d)\n",
                 CANAL_PCA_MUNECA_A, anguloMunecaA, CANAL_PCA_MUNECA_B, anguloMunecaB, LIMITE_MUNECA_MIN,
                 LIMITE_MUNECA_MAX);
   imprimirCompensacionPulgar();
@@ -1622,14 +1961,14 @@ void imprimirCalibracion() {
 }
 
 void imprimirEncabezado() {
-  Serial.print("RECIBIDO    tiempo     seq |");
+  consola.print("RECIBIDO    tiempo     seq |");
   for (int i = 0; i < CANT_CANALES; i++) {
-    Serial.printf(" %5s", SERVOS[i].etiqueta);
-    if (i == FLEX_MUNECA_LATERAL) Serial.print("    F8");   // flex 8: sin servo, despues del 7
+    consola.printf(" %5s", SERVOS[i].etiqueta);
+    if (i == FLEX_MUNECA_LATERAL) consola.print("    F8");   // flex 8: sin servo, despues del 7
   }
-  Serial.print(" |");
-  for (int i = 0; i < CANT_CANALES; i++) Serial.printf(" A%-2d", i + 1);
-  Serial.println(" (gr) | perdidos");
+  consola.print(" |");
+  for (int i = 0; i < CANT_CANALES; i++) consola.printf(" A%-2d", i + 1);
+  consola.println(" (gr) | perdidos");
 }
 
 // Promedio de R6, R7 y R8 juntado en calSumaMuneca
@@ -1652,9 +1991,9 @@ void terminarCalibracionInicio() {
     }
     calibrandoInicio = false;
     imprimirCalibracion();
-    Serial.println("\n>>> MANO EN HOME ESPERANDO EL CERO: con el guante puesto, mano recta, dedos juntos y muneca");
-    Serial.println(">>> derecha, apretar HOME del guante hasta que la mano empiece a seguir (HOME -> HOME).");
-    Serial.println(">>> (h desde la PC = seguir con el cero guardado, sin tomarlo)");
+    consola.println("\n>>> MANO EN HOME ESPERANDO EL CERO: con el guante puesto, mano recta, dedos juntos y muneca");
+    consola.println(">>> derecha, apretar HOME del guante hasta que la mano empiece a seguir (HOME -> HOME).");
+    consola.println(">>> (h desde la PC = seguir con el cero guardado, sin tomarlo)");
     imprimirEncabezado();
     return;
   }
@@ -1662,7 +2001,7 @@ void terminarCalibracionInicio() {
     float medido[3];
     promedioMuneca(medido);
     if (fminf(medido[M6], fminf(medido[M7], medido[M8])) < LECTURA_MINIMA_CERO)
-      Serial.printf(">>> Muneca: algun flex parece DESCONECTADO (%.0f/%.0f/%.0f): se deja el centro guardado\n",
+      consola.printf(">>> Muneca: algun flex parece DESCONECTADO (%.0f/%.0f/%.0f): se deja el centro guardado\n",
                     medido[M6], medido[M7], medido[M8]);
     else
       recentrarMuneca(medido);
@@ -1671,7 +2010,7 @@ void terminarCalibracionInicio() {
     if (esMunecaCompensada(i)) continue;   // ya se tomo el centro de la muneca
     uint32_t medido = calSuma[i] / calCant;
     if (canalCalibrado(i) && medido < LECTURA_MINIMA_CERO) {
-      Serial.printf(">>> Canal %d (%s) parece DESCONECTADO (%lu): se deja el estirado guardado\n",
+      consola.printf(">>> Canal %d (%s) parece DESCONECTADO (%lu): se deja el estirado guardado\n",
                     i + 1, SERVOS[i].etiqueta, (unsigned long)medido);
       continue;
     }
@@ -1687,14 +2026,14 @@ void terminarCalibracionInicio() {
     // (sirve para los dos sentidos: el potenciometro puede subir o bajar)
     float rango = (float)rDoblado[i] - (float)rPlano[i];
     if (rango != 0 && ((float)medido - (float)rPlano[i]) / rango > 0.5f) {
-      Serial.printf(">>> Canal %d (%s) parece doblado al arrancar (%lu): se deja el estirado guardado\n",
+      consola.printf(">>> Canal %d (%s) parece doblado al arrancar (%lu): se deja el estirado guardado\n",
                     i + 1, SERVOS[i].etiqueta, (unsigned long)medido);
       continue;
     }
     // Bidireccional: tambien puede estar doblado hacia el otro lado
     int32_t rangoOtro = (int32_t)rPlano[i] - (int32_t)rOtroLado[i];
     if (esBidireccional(i) && (int32_t)rPlano[i] - (int32_t)medido > rangoOtro / 2) {
-      Serial.printf(">>> Canal %d (%s) parece doblado hacia el otro lado al arrancar (%lu): se deja el centro guardado\n",
+      consola.printf(">>> Canal %d (%s) parece doblado hacia el otro lado al arrancar (%lu): se deja el centro guardado\n",
                     i + 1, SERVOS[i].etiqueta, (unsigned long)medido);
       continue;
     }
@@ -1708,7 +2047,7 @@ void terminarCalibracionInicio() {
     esperandoCero = false;
     guardarCalibracion();
     if (munecaCalibrada) guardarMuneca();
-    Serial.println(">>> CERO TOMADO Y GUARDADO: la mano sigue al guante");
+    consola.println(">>> CERO TOMADO Y GUARDADO: la mano sigue al guante");
   }
   imprimirCalibracion();
   imprimirEncabezado();
@@ -1722,23 +2061,25 @@ void iniciarCero() {
   for (int k = 0; k < 3; k++) calSumaMuneca[k] = 0;
   ceroEnCurso = true;
   calibrandoInicio = true;   // la mano se queda en HOME hasta terminar
-  Serial.println(">>> CERO: mano recta, dedos juntos y muneca derecha, quieta 2 s...");
+  consola.println(">>> CERO: mano recta, dedos juntos y muneca derecha, quieta 2 s...");
 }
 
 void iniciarCalibracionMuneca(bool pasoAPaso = false, bool soloAdelante = false);   // esta mas abajo
 
 // completa = true (boton del guante): dedos y despues muneca (c + m seguidas)
 void iniciarCalibracionGuiada(bool completa = false) {
-  if (!hayDatos || calibrandoInicio) { Serial.println(">>> Sin datos del guante: no se puede calibrar"); return; }
+  if (!hayDatos || calibrandoInicio) { consola.println(">>> Sin datos del guante: no se puede calibrar"); return; }
   calCompleta = completa;
-  if (completa) Serial.println("\n>>> CALIBRACION COMPLETA: dedos (3 fases) y despues muneca (7 fases)");
+  calPasoBase = 0;
+  calPasosTotal = completa ? 3 + CANT_FASES_MUNECA : 3;
+  if (completa) consola.println("\n>>> CALIBRACION COMPLETA: dedos (3 fases) y despues muneca (7 fases)");
   calEstado = CAL_ABIERTA;
   calInicio = calUltimoAviso = millis();
   calCant = 0;
   for (int i = 0; i < CANT_CANALES; i++) calSuma[i] = 0;
   for (int k = 0; k < 3; k++) calSumaMuneca[k] = 0;
   // Las indicaciones "CALIBRACION n/3: ..." las lee en voz alta el script de calibracion
-  Serial.println("\n>>> CALIBRACION 1/3: Mano abierta, dedos estirados y juntos, muneca derecha. Quieta.");
+  consola.println("\n>>> CALIBRACION 1/3: Mano abierta, dedos estirados y juntos, muneca derecha. Quieta.");
 }
 
 // Potenciometro: el sentido (sube o baja) depende de como esta montado, asi
@@ -1747,7 +2088,7 @@ void calibrarPotenciometro(int i, float plano) {
   float sube = calMax[i] - plano, baja = plano - calMin[i];
   float rango = max(sube, baja);
   if (rango < RANGO_MINIMO_POT) {
-    Serial.printf(">>> Canal %d (%s) casi no cambio (%.0f cuentas): se deja la calibracion anterior\n",
+    consola.printf(">>> Canal %d (%s) casi no cambio (%.0f cuentas): se deja la calibracion anterior\n",
                   i + 1, SERVOS[i].etiqueta, rango);
     return;
   }
@@ -1755,7 +2096,7 @@ void calibrarPotenciometro(int i, float plano) {
   rDoblado[i] = (uint32_t)(sube >= baja ? calMax[i] - MARGEN_DOBLADO * rango : calMin[i] + MARGEN_DOBLADO * rango);
   // Si se movio mucho para los dos lados puede que se haya movido otro dedo
   if (min(sube, baja) > 0.5f * rango)
-    Serial.printf(">>> Canal %d (%s): cambio para los dos lados (+%.0f / -%.0f), revisar\n",
+    consola.printf(">>> Canal %d (%s): cambio para los dos lados (+%.0f / -%.0f), revisar\n",
                   i + 1, SERVOS[i].etiqueta, sube, baja);
 }
 
@@ -1763,7 +2104,7 @@ void avanzarCalibracionGuiada() {
   uint32_t ahora = millis();
   if (calEstado == CAL_ABIERTA && ahora - calInicio >= CAL_ABIERTA_MS) {
     if (calCant == 0) {
-      Serial.println(">>> Sin datos: calibracion cancelada");
+      consola.println(">>> Sin datos: calibracion cancelada");
       calEstado = CAL_NO;
       calCompleta = false;
       return;
@@ -1771,12 +2112,12 @@ void avanzarCalibracionGuiada() {
     for (int i = 0; i < CANT_CANALES; i++) calMax[i] = calMin[i] = calSuma[i] / calCant;
     calEstado = CAL_CERRADA;
     calInicio = calUltimoAviso = ahora;
-    Serial.println(calCompleta ? ">>> CALIBRACION 2/3: Cerrar la mano fuerte, doblando los nudillos."
+    consola.println(calCompleta ? ">>> CALIBRACION 2/3: Cerrar la mano fuerte, doblando los nudillos."
                                : ">>> CALIBRACION 2/3: Cerrar la mano fuerte, doblando los nudillos. Despues muneca adelante, al menique y al pulgar.");
   } else if (calEstado == CAL_CERRADA && ahora - calInicio >= (calCompleta ? CAL_CERRADA_COMPLETA_MS : CAL_CERRADA_MS)) {
     calEstado = CAL_SEPARAR;
     calInicio = calUltimoAviso = ahora;
-    Serial.println(">>> CALIBRACION 3/3: Abrir la mano y separar los dedos hacia los costados, al maximo.");
+    consola.println(">>> CALIBRACION 3/3: Abrir la mano y separar los dedos hacia los costados, al maximo.");
   } else if (calEstado == CAL_SEPARAR && ahora - calInicio >= CAL_SEPARAR_MS) {
     calEstado = CAL_NO;
     // Muneca compensada: de la fase 1 (muneca derecha) solo se toma el centro;
@@ -1786,7 +2127,7 @@ void avanzarCalibracionGuiada() {
       promedioMuneca(medido);
       if (recentrarMuneca(medido)) {
         guardarMuneca();
-        Serial.println(">>> Muneca: se volvio a tomar el centro (lo demas se calibra con m)");
+        consola.println(">>> Muneca: se volvio a tomar el centro (lo demas se calibra con m)");
       }
     }
     for (int i = 0; i < CANT_CANALES; i++) {
@@ -1798,7 +2139,7 @@ void avanzarCalibracionGuiada() {
         continue;
       }
       if (rango < RANGO_MINIMO) {
-        Serial.printf(">>> Flex %d casi no cambio (%.0f ohm): se deja la calibracion anterior\n", i + 1, rango);
+        consola.printf(">>> Flex %d casi no cambio (%.0f ohm): se deja la calibracion anterior\n", i + 1, rango);
         continue;
       }
       // Bidireccional: el otro lado es el minimo medido (si el centro se mueve,
@@ -1808,7 +2149,7 @@ void avanzarCalibracionGuiada() {
         if (rangoOtro >= RANGO_MINIMO_OTRO_LADO)
           rOtroLado[i] = (uint32_t)(calMin[i] + MARGEN_DOBLADO * rangoOtro);
         else
-          Serial.printf(">>> Flex %d casi no cambio hacia el otro lado (%.0f ohm): se deja el anterior\n",
+          consola.printf(">>> Flex %d casi no cambio hacia el otro lado (%.0f ohm): se deja el anterior\n",
                         i + 1, rangoOtro);
       }
       rPlano[i] = plano;
@@ -1819,11 +2160,12 @@ void avanzarCalibracionGuiada() {
     if (calCompleta) {
       // Boton del guante: sigue con la muneca (igual que m)
       calCompleta = false;
-      Serial.println(">>> Calibracion de los dedos terminada y guardada. Sigue la muneca.");
+      consola.println(">>> Calibracion de los dedos terminada y guardada. Sigue la muneca.");
+      munecaDesdeCompleta = true;
       iniciarCalibracionMuneca();
       return;
     }
-    Serial.println(">>> Calibracion terminada y guardada.");
+    consola.println(">>> Calibracion terminada y guardada.");
     imprimirCalibracion();
     imprimirEncabezado();
   } else if (ahora - calUltimoAviso >= 1000) {
@@ -1831,7 +2173,7 @@ void avanzarCalibracionGuiada() {
     uint32_t total = calEstado == CAL_ABIERTA ? CAL_ABIERTA_MS
                    : calEstado == CAL_CERRADA ? (calCompleta ? CAL_CERRADA_COMPLETA_MS : CAL_CERRADA_MS)
                                               : CAL_SEPARAR_MS;
-    Serial.printf(">>> ... %lu s\n", (unsigned long)((total - (ahora - calInicio) + 999) / 1000));
+    consola.printf(">>> ... %lu s\n", (unsigned long)((total - (ahora - calInicio) + 999) / 1000));
   }
 }
 
@@ -1850,17 +2192,21 @@ bool munSoloAdelante = false;
 int fasesMuneca() { return munSoloAdelante ? 3 : CANT_FASES_MUNECA; }
 
 void avisarFaseMuneca() {
-  Serial.printf(">>> MUNECA %d/%d: %s%s\n", faseMuneca + 1, fasesMuneca(), FASES_MUNECA[faseMuneca].aviso,
+  consola.printf(">>> MUNECA %d/%d: %s%s\n", faseMuneca + 1, fasesMuneca(), FASES_MUNECA[faseMuneca].aviso,
                 munecaPasoAPaso ? "  -> enviar n cuando este en la postura" : "");
 }
 
 void iniciarCalibracionMuneca(bool pasoAPaso, bool soloAdelante) {
-  if (!hayDatos || calibrandoInicio) { Serial.println(">>> Sin datos del guante: no se puede calibrar"); return; }
+  bool desdeCompleta = munecaDesdeCompleta;
+  munecaDesdeCompleta = false;
+  if (!hayDatos || calibrandoInicio) { consola.println(">>> Sin datos del guante: no se puede calibrar"); return; }
   if (soloAdelante && !munecaCalibrada) {
-    Serial.println(">>> ma necesita una calibracion de muneca completa (mp) para conservar los costados");
+    consola.println(">>> ma necesita una calibracion de muneca completa (mp) para conservar los costados");
     return;
   }
   munSoloAdelante = soloAdelante;
+  calPasoBase = desdeCompleta ? 3 : 0;
+  calPasosTotal = calPasoBase + fasesMuneca();
   for (int k = 0; k < CANT_POSTURAS; k++) {
     for (int j = 0; j < 3; j++) munSuma[k][j] = 0;
     for (int j = 0; j < CANT_ACOPLE_MUNECA; j++) munSumaPot[k][j] = 0;
@@ -1871,7 +2217,7 @@ void iniciarCalibracionMuneca(bool pasoAPaso, bool soloAdelante) {
   munTomando = false;
   calEstado = CAL_MUNECA;
   calInicio = millis();
-  Serial.printf("\n>>> CALIBRACION DE MUNECA%s%s: mano abierta, seguir las indicaciones\n",
+  consola.printf("\n>>> CALIBRACION DE MUNECA%s%s: mano abierta, seguir las indicaciones\n",
                 soloAdelante ? " SOLO ADELANTE" : "", pasoAPaso ? " PASO A PASO" : "");
   avisarFaseMuneca();
 }
@@ -1879,13 +2225,13 @@ void iniciarCalibracionMuneca(bool pasoAPaso, bool soloAdelante) {
 // Paso a paso: tomar la postura actual (comando n)
 void tomarPosturaMuneca() {
   if (calEstado != CAL_MUNECA || !munecaPasoAPaso) {
-    Serial.println(">>> n solo sirve en la calibracion de muneca paso a paso (mp)");
+    consola.println(">>> n solo sirve en la calibracion de muneca paso a paso (mp)");
     return;
   }
   if (munTomando) return;
   munTomando = true;
   munTomaInicio = millis();
-  Serial.printf(">>> Tomando postura %d/%d (quieta %d s)...\n", faseMuneca + 1, fasesMuneca(), MUN_TOMA_MS / 1000);
+  consola.printf(">>> Tomando postura %d/%d (quieta %d s)...\n", faseMuneca + 1, fasesMuneca(), MUN_TOMA_MS / 1000);
 }
 
 // Junta datos de la fase actual (solo despues de llegar a la postura)
@@ -1901,7 +2247,7 @@ void terminarCalibracionMuneca() {
   calEstado = CAL_NO;
   for (int k = 0; k < CANT_POSTURAS; k++) {
     if (munSoloAdelante && k > POSTURA_ADELANTE) continue;
-    if (munCant[k] == 0) { Serial.println(">>> Sin datos: calibracion de muneca cancelada"); return; }
+    if (munCant[k] == 0) { consola.println(">>> Sin datos: calibracion de muneca cancelada"); return; }
   }
 
   // Promedio de cada postura (el centro promedia todas las vueltas al centro:
@@ -1918,11 +2264,11 @@ void terminarCalibracionMuneca() {
     for (int j = 0; j < 3; j++) nueva.cambio[k][j] = munSuma[k][j] / munCant[k] - nueva.centro[j];
 
   const char *nombres[] = {"centro", "adelante", "menique", "pulgar"};
-  Serial.println(">>> Muneca, en ohm:                       R6      R7      R8");
-  Serial.printf(">>>   centro                           %6.0f  %6.0f  %6.0f\n",
+  consola.println(">>> Muneca, en ohm:                       R6      R7      R8");
+  consola.printf(">>>   centro                           %6.0f  %6.0f  %6.0f\n",
                 nueva.centro[M6], nueva.centro[M7], nueva.centro[M8]);
   for (int k = POSTURA_ADELANTE; k < CANT_POSTURAS; k++)
-    Serial.printf(">>>   %-10s (cambio)              %+6.0f  %+6.0f  %+6.0f\n", nombres[k],
+    consola.printf(">>>   %-10s (cambio)              %+6.0f  %+6.0f  %+6.0f\n", nombres[k],
                   nueva.cambio[k][M6], nueva.cambio[k][M7], nueva.cambio[k][M8]);
 
   // El servo llega al final un poco antes del maximo medido (igual que en la
@@ -1932,7 +2278,7 @@ void terminarCalibracionMuneca() {
 
   // Adelante tiene que mover bien el flex 6
   if (nueva.cambio[POSTURA_ADELANTE][M6] < RANGO_MINIMO_ADELANTE) {
-    Serial.printf(">>> El flex 6 casi no cambio hacia adelante (%+.0f ohm): calibracion cancelada\n",
+    consola.printf(">>> El flex 6 casi no cambio hacia adelante (%+.0f ohm): calibracion cancelada\n",
                   nueva.cambio[POSTURA_ADELANTE][M6]);
     return;
   }
@@ -1940,7 +2286,7 @@ void terminarCalibracionMuneca() {
   // Cada costado tiene que mover los flex 7 y 8 distinto que adelante
   float p7, p8;
   proporcionAdelante(nueva, p7, p8);
-  Serial.printf(">>> Hacia adelante los flex 7 y 8 cambian en proporcion %.2f : %.2f%s\n", p7, p8,
+  consola.printf(">>> Hacia adelante los flex 7 y 8 cambian en proporcion %.2f : %.2f%s\n", p7, p8,
                 hypotf(nueva.cambio[POSTURA_ADELANTE][M7], nueva.cambio[POSTURA_ADELANTE][M8]) < RANGO_MINIMO_COSTADO
                     ? " (casi no cambian: se toma 1 : 1)" : "");
   float desvio[CANT_POSTURAS];
@@ -1951,28 +2297,28 @@ void terminarCalibracionMuneca() {
     desvio[k] = desvioCostado(nueva, l7, l8);
     bool ok = costadoValido(nueva, k);
     validos += ok;
-    Serial.printf(">>> Costado del %-8s: flex 7 y 8 cambian %4.0f ohm, distinto de adelante en %3.0f%% -> %s\n",
+    consola.printf(">>> Costado del %-8s: flex 7 y 8 cambian %4.0f ohm, distinto de adelante en %3.0f%% -> %s\n",
                   nombres[k], largo, largo > 0 ? 100 * fabsf(desvio[k]) / largo : 0.0f,
                   ok ? "OK" : largo < RANGO_MINIMO_COSTADO ? "NO SE USA (casi no cambian)"
                                                             : "NO SE USA (parece adelante)");
   }
   if (validos == 0) {
-    Serial.println(">>> Ningun costado se distingue de adelante con los flex 7 y 8.");
-    Serial.println(">>> Revisar la colocacion de los flex 7 y 8. Calibracion cancelada.");
+    consola.println(">>> Ningun costado se distingue de adelante con los flex 7 y 8.");
+    consola.println(">>> Revisar la colocacion de los flex 7 y 8. Calibracion cancelada.");
     return;
   }
   if (validos == 2 && desvio[POSTURA_MENIQUE] * desvio[POSTURA_PULGAR] > 0) {
-    Serial.println(">>> Los dos costados mueven los flex 7 y 8 hacia el mismo lado: no se pueden distinguir.");
-    Serial.println(">>> Revisar la colocacion de los flex 7 y 8. Calibracion cancelada.");
+    consola.println(">>> Los dos costados mueven los flex 7 y 8 hacia el mismo lado: no se pueden distinguir.");
+    consola.println(">>> Revisar la colocacion de los flex 7 y 8. Calibracion cancelada.");
     return;
   }
   if (validos == 1)
-    Serial.println(">>> ATENCION: el servo lateral solo va a ir hacia un costado (el otro NO SE USA)");
+    consola.println(">>> ATENCION: el servo lateral solo va a ir hacia un costado (el otro NO SE USA)");
 
   muneca = nueva;
   munecaCalibrada = true;
   guardarMuneca();
-  Serial.println(">>> Calibracion de muneca terminada y guardada.");
+  consola.println(">>> Calibracion de muneca terminada y guardada.");
   // Acople muneca -> abducciones: cuanto cambio cada pote de la base en cada postura
   for (int k = POSTURA_ADELANTE; k <= ultimaPostura; k++)
     for (int j = 0; j < CANT_ACOPLE_MUNECA; j++)
@@ -2005,7 +2351,7 @@ void avanzarCalibracionMuneca() {
 void revisarBotonesGuante(const PaqueteGuante &p) {
   if ((bool)p.paradaEmergencia != paradaEmergencia) {
     paradaEmergencia = p.paradaEmergencia;
-    Serial.println(paradaEmergencia ? ">>> PARADA DE EMERGENCIA: servos quietos en la posicion actual (soltar el boton del guante para seguir)"
+    consola.println(paradaEmergencia ? ">>> PARADA DE EMERGENCIA: servos quietos en la posicion actual (soltar el boton del guante para seguir)"
                                     : ">>> PARADA DE EMERGENCIA liberada");
   }
 
@@ -2016,32 +2362,38 @@ void revisarBotonesGuante(const PaqueteGuante &p) {
     // como indica el LED HOME del guante: prendido -> en HOME, apagado -> sigue al guante
     if (fallaTension) {
       if (paradaEmergencia)
-        Serial.println(">>> TENSION: no se rearma con la PARADA DE EMERGENCIA activa (soltarla y apretar HOME otra vez)");
+        consola.println(">>> TENSION: no se rearma con la PARADA DE EMERGENCIA activa (soltarla y apretar HOME otra vez)");
       else if (bateriaGuanteBaja)
-        Serial.println(">>> TENSION: no se rearma con la BATERIA DEL GUANTE BAJA");
+        consola.println(">>> TENSION: no se rearma con la BATERIA DEL GUANTE BAJA");
       else if (rearmarTension())
         homeManual = false;
     }
     if (homeBoton) {
-      Serial.println(">>> HOME (boton del guante): la mano va a HOME y se queda ahi (apretarlo otra vez para seguir al guante)");
+      consola.println(p.modoCamara ? ">>> HOME (boton del guante): la mano va a HOME y se queda ahi (apretarlo otra vez para seguir a la camara)"
+                                   : ">>> HOME (boton del guante): la mano va a HOME y se queda ahi (apretarlo otra vez para seguir al guante)");
       enHome = true;
       tEnHome = 0;
+    } else if (p.modoCamara) {
+      consola.println(homeManual ? ">>> HOME (boton del guante): liberado (sigue en HOME por el comando h)"
+                                 : ">>> HOME (boton del guante): liberado, vuelve a seguir a la camara");
     } else if (CERO_CON_HOME && hayDatos && calEstado == CAL_NO && !calibrandoInicio) {
-      Serial.println(">>> HOME (boton del guante): toma el cero y vuelve a seguir al guante");
+      consola.println(">>> HOME (boton del guante): toma el cero y vuelve a seguir al guante");
       iniciarCero();
     } else {
-      Serial.println(">>> HOME (boton del guante): vuelve a seguir al guante");
+      consola.println(">>> HOME (boton del guante): vuelve a seguir al guante");
     }
   }
 
   // Calibracion: el primer paquete (o el primero despues de reiniciar el guante)
   // solo toma el valor del contador
   if (ultimoPedidoCal >= 0 && p.pedidosCal != ultimoPedidoCal) {
-    if (calEstado == CAL_NO) {
-      Serial.println(">>> CALIBRACION pedida con el boton del guante");
+    if (p.modoCamara) {
+      consola.println(">>> Boton de calibracion ignorado: en modo camara no se calibra el guante");
+    } else if (calEstado == CAL_NO) {
+      consola.println(">>> CALIBRACION pedida con el boton del guante");
       iniciarCalibracionGuiada(true);   // dedos + muneca
     } else {
-      Serial.println(">>> Boton de calibracion ignorado: ya hay una calibracion en curso");
+      consola.println(">>> Boton de calibracion ignorado: ya hay una calibracion en curso");
     }
   }
   ultimoPedidoCal = p.pedidosCal;
@@ -2059,11 +2411,11 @@ void registrarGuante(const uint8_t *mac) {
   if (e == ESP_OK || e == ESP_ERR_ESPNOW_EXIST) {
     memcpy(macGuante, mac, 6);
     guanteRegistrado = true;
-    Serial.printf(">>> Guante: %02X:%02X:%02X:%02X:%02X:%02X (le avisa cuando calibra, para su LED)\n",
+    consola.printf(">>> Guante: %02X:%02X:%02X:%02X:%02X:%02X (le avisa cuando calibra, para su LED)\n",
                   mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (!avisoError) {
     avisoError = true;
-    Serial.printf(">>> ERROR: no se pudo registrar al guante para responderle (%d): su LED de calibracion no va a andar\n", e);
+    consola.printf(">>> ERROR: no se pudo registrar al guante para responderle (%d): su LED de calibracion no va a andar\n", e);
   }
 }
 
@@ -2092,6 +2444,111 @@ void enviarEstadoAlGuante() {
   tEnvio = ahora;
   PaqueteMano m = {TIPO_MANO, (uint8_t)(calEstado != CAL_NO), patron};
   esp_now_send(macGuante, (uint8_t *)&m, sizeof(m));
+}
+
+// =====================================================
+// PAGINA WEB DEL GUANTE (ver PaqueteManoEstado, PaqueteComando y PaqueteTexto en paquete.h)
+// =====================================================
+#define PERIODO_ESTADO_WEB_MS 500   // cada cuanto se manda PaqueteManoEstado
+#define PERIODO_ESTADO_CAL_MS 200   // lo mismo mientras calibra (la cuenta regresiva de la pagina)
+#define TEXTOS_POR_VUELTA     3     // lineas de la consola mandadas como maximo en cada loop()
+
+uint8_t estadoTensionWeb() {
+  if (servosApagados) return TENSION_CORTE;
+  if (fallaTension) return TENSION_FALLA;
+  if (!divisorConectado) return TENSION_SIN_MEDIR;
+  return avisoTension ? TENSION_BAJA : TENSION_OK;
+}
+
+uint8_t modoManoWeb() {
+  if (paradaEmergencia) return MODO_PARADA;
+  if (calEstado != CAL_NO) return MODO_CALIBRANDO;
+  if (modoCamara) {
+    if (fallaTension) return MODO_FALLA_TENSION;
+    if (sueltosCamara) return MODO_CAMARA_SUELTOS;
+    if (homeBoton) return MODO_HOME_BOTON;
+    if (homeManual) return MODO_HOME_MANUAL;
+    return camEstado == CAM_ACTIVO ? MODO_CAMARA : MODO_CAMARA_ESPERANDO;
+  }
+  if (!enHome) return MODO_SIGUIENDO;
+  if (fallaTension) return MODO_FALLA_TENSION;
+  if (bateriaGuanteBaja) return MODO_BATERIA_GUANTE;
+  if (esperandoCero) return MODO_ESPERANDO_CERO;
+  if (homeBoton) return MODO_HOME_BOTON;
+  if (homeManual) return MODO_HOME_MANUAL;
+  return MODO_HOME;
+}
+
+// Paso de la calibracion para la pagina: que hacer, cuanto dura y cuanto falta
+void pasoCalibracionWeb(PaqueteManoEstado &e) {
+  e.calPaso = e.calPasos = e.calIndicacion = 0;
+  e.calRestante_ds = e.calDuracion_ds = 0;
+  if (calEstado == CAL_NO) return;
+  uint32_t duracion, transcurrido = millis() - calInicio;
+  bool esperaN = false;
+  if (calEstado == CAL_MUNECA) {
+    const FaseMuneca &f = FASES_MUNECA[faseMuneca];
+    e.calPaso = calPasoBase + faseMuneca + 1;
+    e.calIndicacion = f.postura == POSTURA_ADELANTE ? CAL_IND_MUN_ADELANTE
+                    : f.postura == POSTURA_MENIQUE  ? CAL_IND_MUN_MENIQUE
+                    : f.postura == POSTURA_PULGAR   ? CAL_IND_MUN_PULGAR
+                    : faseMuneca == 0               ? CAL_IND_MUN_CENTRO : CAL_IND_MUN_VOLVER;
+    duracion = f.duracionMs;
+    if (munecaPasoAPaso) {   // mp: espera n; despues toma la postura MUN_TOMA_MS
+      duracion = MUN_TOMA_MS;
+      esperaN = !munTomando;
+      transcurrido = millis() - munTomaInicio;
+    }
+  } else {
+    e.calPaso = calEstado == CAL_ABIERTA ? 1 : calEstado == CAL_CERRADA ? 2 : 3;
+    e.calIndicacion = calEstado == CAL_ABIERTA ? CAL_IND_ABIERTA
+                    : calEstado == CAL_SEPARAR ? CAL_IND_SEPARAR
+                    : calCompleta ? CAL_IND_CERRAR : CAL_IND_CERRAR_MUNECA;
+    duracion = calEstado == CAL_ABIERTA ? CAL_ABIERTA_MS
+             : calEstado == CAL_SEPARAR ? CAL_SEPARAR_MS
+             : calCompleta ? CAL_CERRADA_COMPLETA_MS : CAL_CERRADA_MS;
+  }
+  e.calPasos = calPasosTotal;
+  e.calDuracion_ds = duracion / 100;
+  e.calRestante_ds = esperaN ? CAL_ESPERA_N : (transcurrido >= duracion ? 0 : (duracion - transcurrido + 99) / 100);
+}
+
+void enviarEstadoWeb() {
+  static uint32_t tEnvio = 0;
+  static uint8_t pasoAntes = 0;
+  if (!guanteRegistrado || sinSenalAvisado) return;
+  uint32_t ahora = millis();
+  PaqueteManoEstado e;
+  pasoCalibracionWeb(e);
+  // Cambio de paso: se avisa en el momento (la pagina cambia la indicacion enseguida)
+  uint32_t periodo = calEstado != CAL_NO ? PERIODO_ESTADO_CAL_MS : PERIODO_ESTADO_WEB_MS;
+  if (e.calPaso == pasoAntes && ahora - tEnvio < periodo) return;
+  pasoAntes = e.calPaso;
+  tEnvio = ahora;
+  e.tipo = TIPO_MANO_ESTADO;
+  e.tension_mV = (uint16_t)constrain(lroundf(tension * 1000), 0, 65535);
+  e.estadoTension = estadoTensionWeb();
+  e.modo = modoManoWeb();
+  e.recibidos = recibidos;
+  e.perdidos = perdidos;
+  esp_now_send(macGuante, (uint8_t *)&e, sizeof(e));
+}
+
+// Mensajes de la consola -> guante (solo hasta el 0 de cada linea)
+void enviarTextosAlGuante() {
+  if (!guanteRegistrado || sinSenalAvisado) {   // sin guante: no hay a quien mandarselos
+    consola.descartar();
+    return;
+  }
+  for (int k = 0; k < TEXTOS_POR_VUELTA; k++) {
+    const char *linea = consola.proxima();
+    if (!linea) return;
+    PaqueteTexto t;
+    t.tipo = TIPO_TEXTO;
+    strlcpy(t.texto, linea, sizeof(t.texto));
+    if (esp_now_send(macGuante, (uint8_t *)&t, 1 + strlen(t.texto) + 1) != ESP_OK) return;   // cola llena: en la proxima vuelta
+    consola.mandada();
+  }
 }
 
 // =====================================================
@@ -2126,12 +2583,42 @@ void recentrarMunecaAuto(const float r[3], float bpul) {
   for (int k = 0; k < 3; k++) muneca.centro[k] += a * x[k];
 }
 
+// Cambio de modo con los botones GUANTE / CAMARA de la pagina
+void entrarModoCamara() {
+  modoCamara = true;
+  // (el guante no deja cambiar de modo calibrando; esto es por si se calibraba con c o m del monitor)
+  if (calEstado != CAL_NO || acopleToma) {
+    calEstado = CAL_NO;
+    calCompleta = false;
+    acopleToma = 0;
+    consola.println(">>> Calibracion cancelada: se paso a modo camara");
+  }
+  enHome = true;   // el lado del guante queda en HOME (para cuando se vuelva al modo guante)
+  tEnHome = 0;
+  camIrAHome();    // desde donde esta la mano, despacio, hasta que lleguen cuadros de la PC
+  camTUltimoCuadro = millis();
+  consola.println(">>> MODO CAMARA: la mano deja de seguir al guante y sigue a la camara de la PC (por USB)."
+                 " Mientras no lleguen cuadros espera en HOME");
+}
+
+void salirModoCamara() {
+  modoCamara = false;
+  camEstado = CAM_HOME;
+  if (sueltosCamara) {   // X de la PC: se vuelven a prender, de a uno en HOME
+    sueltosCamara = false;
+    if (!servosApagados) escribirTodosEnHomeDeAUno();
+  }
+  enHome = true;   // vuelve a HOME despacio y despues sigue al guante (actualizarHome)
+  tEnHome = 0;
+  consola.println(">>> MODO GUANTE: la mano va a HOME y vuelve a seguir al guante (los cuadros de la camara se ignoran)");
+}
+
 void procesar(const Recepcion &r) {
   const PaqueteGuante &p = r.datos;
 
   // El transmisor se reinicio: contadores a cero
   if (ultimoSeq != 0 && p.seq < ultimoSeq) {
-    Serial.println(">>> Transmisor reiniciado: contadores a cero");
+    consola.println(">>> Transmisor reiniciado: contadores a cero");
     recibidos = perdidos = ultimoSeq = 0;
     ultimoPedidoCal = -1;   // el contador de calibracion del guante tambien arranca de cero
     // El boton HOME del guante arranca suelto: no es un HOME -> HOME (no se toma el cero con las
@@ -2140,7 +2627,7 @@ void procesar(const Recepcion &r) {
       homeBoton = false;
       if (CERO_CON_HOME) {
         esperandoCero = true;
-        Serial.println(">>> El guante se reinicio con la mano en HOME: sigue en HOME hasta tomar el cero (HOME -> HOME)");
+        consola.println(">>> El guante se reinicio con la mano en HOME: sigue en HOME hasta tomar el cero (HOME -> HOME)");
       }
     }
   }
@@ -2152,7 +2639,7 @@ void procesar(const Recepcion &r) {
   hayDatos = true;
 
   if (sinSenalAvisado) {
-    Serial.println(">>> Senal recuperada");
+    consola.println(">>> Senal recuperada");
     sinSenalAvisado = false;
   }
   if (!guanteRegistrado) registrarGuante(r.mac);
@@ -2162,7 +2649,7 @@ void procesar(const Recepcion &r) {
   bateriaGuante_mV = p.bateria_mV;
   if (p.estadoCarga != cargaGuante) {
     cargaGuante = p.estadoCarga;
-    Serial.printf(">>> GUANTE: %s (%.2f V)\n",
+    consola.printf(">>> GUANTE: %s (%.2f V)\n",
                   cargaGuante == CARGA_CARGANDO ? "bateria CARGANDO"
                   : cargaGuante == CARGA_LLENA  ? "bateria LLENA (cargador enchufado)"
                                                 : "cargador desenchufado",
@@ -2171,13 +2658,25 @@ void procesar(const Recepcion &r) {
   if (p.bateriaBaja && !bateriaGuanteBaja) {
     bateriaGuanteBaja = true;
     irAHome(false);
-    Serial.printf(">>> BATERIA DEL GUANTE BAJA (%.2f V): la mano va a HOME y queda bloqueada hasta cargar el guante\n",
-                  p.bateria_mV / 1000.0);
+    if (p.modoCamara)
+      consola.printf(">>> BATERIA DEL GUANTE BAJA (%.2f V): en modo camara la mano sigue a la camara; en modo guante"
+                    " queda en HOME hasta cargar el guante\n", p.bateria_mV / 1000.0);
+    else
+      consola.printf(">>> BATERIA DEL GUANTE BAJA (%.2f V): la mano va a HOME y queda bloqueada hasta cargar el guante\n",
+                    p.bateria_mV / 1000.0);
   } else if (!p.bateriaBaja && bateriaGuanteBaja) {
     bateriaGuanteBaja = false;
-    Serial.printf(">>> BATERIA DEL GUANTE CARGADA (%.2f V): la mano vuelve a seguir al guante\n",
+    consola.printf(">>> BATERIA DEL GUANTE CARGADA (%.2f V): la mano vuelve a seguir al guante\n",
                   p.bateria_mV / 1000.0);
   }
+
+  // MODO CAMARA (elegido en la pagina del guante): la mano no sigue a los sensores
+  // del guante sino a la PC (ver MODO CAMARA); la parada y HOME del guante siguen andando
+  if ((bool)p.modoCamara != modoCamara) {
+    if (p.modoCamara) entrarModoCamara();
+    else salirModoCamara();
+  }
+  if (modoCamara) return;
 
   float valor[CANT_CANALES];
   for (int i = 0; i < CANT_CANALES; i++) {
@@ -2261,33 +2760,33 @@ void procesar(const Recepcion &r) {
   // el numero. El potenciometro mide de 0 a ~26400 (3.3 V): con el dedo
   // ESTIRADO tiene que quedar lejos del tope para que al doblar no lo alcance.
   if (modoAjuste && p.seq % HISTORIAL_CADA_N == 0 && calEstado == CAL_NO) {
-    Serial.print("AJUSTE |");
+    consola.print("AJUSTE |");
     for (int k = 0; k < CANT_POT; k++) {
       int16_t v = p.pot[k];
       const char *marca = v >= POT_TOPE ? "TOPE" : v >= POT_CERCA_TOPE ? "alto" : v <= POT_PISO ? "PISO" : "ok";
-      Serial.printf(" %s%s %5d %-4s |", k < POT_ARRIBA ? "B" : "A",
+      consola.printf(" %s%s %5d %-4s |", k < POT_ARRIBA ? "B" : "A",
                     (const char *[]){"pul", "ind", "med", "anu", "men"}[k % 5], v, marca);
     }
-    Serial.println();
+    consola.println();
     return;
   }
 
   if (p.seq % HISTORIAL_CADA_N == 0 && calEstado == CAL_NO) {
     if (p.seq % (HISTORIAL_CADA_N * 40) == 0) imprimirEncabezado();
-    Serial.printf("RECIBIDO %8.2f s  #%6lu |", r.t_rx_ms / 1000.0, (unsigned long)p.seq);
+    consola.printf("RECIBIDO %8.2f s  #%6lu |", r.t_rx_ms / 1000.0, (unsigned long)p.seq);
     for (int i = 0; i < CANT_CANALES; i++) {
-      Serial.printf(" %5ld", lroundf(valor[i]));
-      if (i == FLEX_MUNECA_LATERAL) Serial.printf(" %5ld", lroundf(rMuneca[M8]));   // flex 8
+      consola.printf(" %5ld", lroundf(valor[i]));
+      if (i == FLEX_MUNECA_LATERAL) consola.printf(" %5ld", lroundf(rMuneca[M8]));   // flex 8
     }
-    Serial.print(" |");
-    for (int i = 0; i < CANT_CANALES; i++) Serial.printf(" %3d", (int)lroundf(anguloServo[i]));
-    Serial.printf("      | %6lu", (unsigned long)perdidos);
-    if (divisorConectado) Serial.printf(" | %4.2f V", tension);
-    if (bateriaGuante_mV) Serial.printf(" | guante %4.2f V%s%s", bateriaGuante_mV / 1000.0,
+    consola.print(" |");
+    for (int i = 0; i < CANT_CANALES; i++) consola.printf(" %3d", (int)lroundf(anguloServo[i]));
+    consola.printf("      | %6lu", (unsigned long)perdidos);
+    if (divisorConectado) consola.printf(" | %4.2f V", tension);
+    if (bateriaGuante_mV) consola.printf(" | guante %4.2f V%s%s", bateriaGuante_mV / 1000.0,
                                         bateriaGuanteBaja ? " BAJA" : "", textoCargaGuante());
-    if (paradaEmergencia) Serial.print(" | PARADA");
-    if (homeBoton || homeManual) Serial.print(" | HOME");
-    Serial.println();
+    if (paradaEmergencia) consola.print(" | PARADA");
+    if (homeBoton || homeManual) consola.print(" | HOME");
+    consola.println();
   }
 }
 
@@ -2303,8 +2802,8 @@ uint32_t espejo(uint32_t plano, uint32_t doblado) {
 
 void invertirSentido(int i) {
   const ServoDedo &s = SERVOS[i];
-  if (s.tipoSensor != SENSOR_POT) { Serial.printf(">>> Canal %d (%s) no es un potenciometro\n", i + 1, s.etiqueta); return; }
-  if (rPlano[i] == rDoblado[i]) { Serial.printf(">>> Canal %d (%s) sin calibrar: no hay sentido para dar vuelta\n", i + 1, s.etiqueta); return; }
+  if (s.tipoSensor != SENSOR_POT) { consola.printf(">>> Canal %d (%s) no es un potenciometro\n", i + 1, s.etiqueta); return; }
+  if (rPlano[i] == rDoblado[i]) { consola.printf(">>> Canal %d (%s) sin calibrar: no hay sentido para dar vuelta\n", i + 1, s.etiqueta); return; }
   uint32_t antes = rDoblado[i];
   rDoblado[i] = espejo(rPlano[i], rDoblado[i]);
   uint32_t rango = rDoblado[i] > rPlano[i] ? rDoblado[i] - rPlano[i] : rPlano[i] - rDoblado[i];
@@ -2321,10 +2820,10 @@ void invertirSentido(int i) {
     guardarCalibracion();
   }
 
-  Serial.printf(">>> Canal %d (%s): sentido invertido. Estirado %lu, doblado %lu -> %lu\n", i + 1, s.etiqueta,
+  consola.printf(">>> Canal %d (%s): sentido invertido. Estirado %lu, doblado %lu -> %lu\n", i + 1, s.etiqueta,
                 (unsigned long)rPlano[i], (unsigned long)antes, (unsigned long)rDoblado[i]);
   if (sinRecorrido)
-    Serial.printf(">>> ATENCION: con el dedo estirado el potenciometro esta en %lu, casi en su tope (%d): hacia el otro"
+    consola.printf(">>> ATENCION: con el dedo estirado el potenciometro esta en %lu, casi en su tope (%d): hacia el otro"
                   " lado no tiene recorrido. El servo queda QUIETO. Girar el potenciometro (modo w) para que estirado quede"
                   " entre 16000 y 21000 y calibrar con p%d (estirado) y d%d (doblado)\n",
                   (unsigned long)rPlano[i], POT_TOPE, i + 1, i + 1);
@@ -2338,15 +2837,15 @@ void comandoTension(const char *args) {
     float medida = 0;
     for (int k = 0; k < 20; k++) { medida += leerTension(); delay(2); }
     medida /= 20;
-    if (medida < TENSION_SIN_DIVISOR) { Serial.println(">>> TENSION: no se detecta el divisor"); return; }
+    if (medida < TENSION_SIN_DIVISOR) { consola.println(">>> TENSION: no se detecta el divisor"); return; }
     factorTension *= real / medida;
     memoria.putFloat("factorV", factorTension);
     tension = real;
-    Serial.printf(">>> TENSION: corregida (factor %.3f) y guardada\n", factorTension);
+    consola.printf(">>> TENSION: corregida (factor %.3f) y guardada\n", factorTension);
   }
-  Serial.printf(">>> TENSION servos: %.2f V | aviso < %.1f | critica < %.1f (HOME) | corte < %.1f (servos sueltos)\n",
+  consola.printf(">>> TENSION servos: %.2f V | aviso < %.1f | critica < %.1f (HOME) | corte < %.1f (servos sueltos)\n",
                 tension, TENSION_AVISO, TENSION_CRITICA, TENSION_CORTE);
-  Serial.printf(">>> Proteccion: %s%s%s\n", divisorConectado ? "ACTIVA" : "DESACTIVADA (sin divisor)",
+  consola.printf(">>> Proteccion: %s%s%s\n", divisorConectado ? "ACTIVA" : "DESACTIVADA (sin divisor)",
                 fallaTension ? " | EN FALLA (h para rearmar)" : "", servosApagados ? " | SERVOS APAGADOS" : "");
 }
 
@@ -2355,19 +2854,34 @@ void comandoTension(const char *args) {
 // =====================================================
 void ejecutarComando(char *linea) {
   char c = tolower(linea[0]);
+  if (c == 'v' && tolower(linea[1]) == 'c') {   // vc 200: velocidad siguiendo a la camara
+    float vel = atof(linea + 2);
+    if (vel > 0) camVelocidad = constrain(vel, CAM_VELOCIDAD_MIN, CAM_VELOCIDAD_MAX);
+    consola.printf(">>> MODO CAMARA: velocidad maxima %.0f grados/s (vc %.0f a %.0f para cambiarla)\n",
+                  camVelocidad, CAM_VELOCIDAD_MIN, CAM_VELOCIDAD_MAX);
+    return;
+  }
   if (c == 'v') { comandoTension(linea + 1); return; }
+  if (modoCamara) {
+    // Sin datos del guante no se puede calibrar, y t moveria los servos por su cuenta
+    if (c && strchr("cmnpdzoqt", c)) {
+      consola.println(">>> En MODO CAMARA no se calibra ni se prueban servos: elegir GUANTE en la pagina del guante");
+      return;
+    }
+    if (c == 'h') { comandoHCamara(); return; }
+  }
   if (c == 'g') {
     // g = ver | g13 1.6 = canal 13 con ganancia 1.6 (1 = sin ganancia)
     int canal;
     float g;
     if (sscanf(linea + 1, "%d %f", &canal, &g) == 2) {
       if (canal < 1 || canal > CANT_CANALES || g < 1.0f || g > GANANCIA_MAXIMA) {
-        Serial.printf(">>> Uso: g13 1.6  (canal 1 a %d, ganancia 1 a %.0f)\n", CANT_CANALES, GANANCIA_MAXIMA);
+        consola.printf(">>> Uso: g13 1.6  (canal 1 a %d, ganancia 1 a %.0f)\n", CANT_CANALES, GANANCIA_MAXIMA);
         return;
       }
       ganancia[canal - 1] = g;
       memoria.putBytes(NVS_GANANCIA, ganancia, sizeof(ganancia));
-      Serial.printf(">>> Canal %d (%s): ganancia x%.2f guardada\n", canal, SERVOS[canal - 1].etiqueta, g);
+      consola.printf(">>> Canal %d (%s): ganancia x%.2f guardada\n", canal, SERVOS[canal - 1].etiqueta, g);
     }
     imprimirGanancia();
     return;
@@ -2375,11 +2889,11 @@ void ejecutarComando(char *linea) {
   if (c == 'k') {
     float k;
     if (sscanf(linea + 1, "%f", &k) == 1) {
-      if (k < 0 || k > K_PULGAR_MAXIMO) { Serial.printf(">>> K entre 0 y %.1f\n", K_PULGAR_MAXIMO); return; }
+      if (k < 0 || k > K_PULGAR_MAXIMO) { consola.printf(">>> K entre 0 y %.1f\n", K_PULGAR_MAXIMO); return; }
       kPulgar = k;
       memoria.putFloat("kPulgar2", kPulgar);
       escribirServo(CANAL_NUDILLO_PULGAR, anguloServo[CANAL_NUDILLO_PULGAR]);
-      Serial.println(">>> K cambiado y guardado");
+      consola.println(">>> K cambiado y guardado");
     }
     imprimirCompensacionPulgar();
     return;
@@ -2395,13 +2909,13 @@ void ejecutarComando(char *linea) {
   if (c == 'q') {   // acople pulgar -> muneca
     char op = linea[1];
     if (op == '1' || op == '2') {
-      if (!hayDatos) { Serial.println(">>> Sin datos del guante"); return; }
+      if (!hayDatos) { consola.println(">>> Sin datos del guante"); return; }
       for (int k = 0; k < 3; k++) acopleSumaR[k] = 0;
       acopleSumaB = 0;
       acopleCant = 0;
       acopleTomaInicio = millis();
       acopleToma = op - '0';
-      Serial.printf(">>> ACOPLE PULGAR: tomando %s (quieta %d s)...\n", op == '1' ? "pulgar junto" : "pulgar abierto",
+      consola.printf(">>> ACOPLE PULGAR: tomando %s (quieta %d s)...\n", op == '1' ? "pulgar junto" : "pulgar abierto",
                     ACOPLE_TOMA_MS / 1000);
     } else if (op == '0') {
       acoplePulgarOk = false;
@@ -2413,17 +2927,17 @@ void ejecutarComando(char *linea) {
     return;
   }
   int n = atoi(linea + 1);             // numero de flex (1 a 7), 0 = todos
-  if (n < 0 || n > CANT_CANALES) { Serial.println(">>> Numero de canal invalido (1 a 16)"); return; }
+  if (n < 0 || n > CANT_CANALES) { consola.println(">>> Numero de canal invalido (1 a 16)"); return; }
   int desde = n ? n - 1 : 0, hasta = n ? n : CANT_CANALES;
 
   if (c == 'p' || c == 'd') {
-    if (!hayDatos) { Serial.println(">>> Sin datos del guante"); return; }
+    if (!hayDatos) { consola.println(">>> Sin datos del guante"); return; }
     bool centrarMuneca = false;
     for (int i = desde; i < hasta; i++) {
       if (esMunecaCompensada(i)) {
         // Muneca compensada: p toma el centro de los 3 flex, el doblado se calibra con m
         if (c == 'p') centrarMuneca = true;
-        else if (n) Serial.printf(">>> Flex %d (muneca): el doblado se calibra con el comando m\n", i + 1);
+        else if (n) consola.printf(">>> Flex %d (muneca): el doblado se calibra con el comando m\n", i + 1);
         continue;
       }
       (c == 'p' ? rPlano : rDoblado)[i] = (uint32_t)rFiltrada[i];
@@ -2441,38 +2955,38 @@ void ejecutarComando(char *linea) {
     // HOME DEL GUANTE: la postura actual del guante pasa a ser la que corresponde al HOME de
     // la mano. Corre el estirado de cada canal (y el centro de la muneca) SIN cambiar cuanto
     // recorre al doblarse (a diferencia de p, que deja el doblado viejo y puede invertir el sentido)
-    if (!hayDatos || calibrandoInicio) { Serial.println(">>> Sin datos del guante"); return; }
+    if (!hayDatos || calibrandoInicio) { consola.println(">>> Sin datos del guante"); return; }
     for (int i = desde; i < hasta; i++) {
       if (esMunecaCompensada(i)) continue;   // la muneca se centra abajo con los 3 flex
       uint32_t actual = (uint32_t)lroundf(rFiltrada[i]);
-      Serial.printf(">>>   canal %2d %-5s estirado %6lu -> %6lu\n", i + 1, SERVOS[i].etiqueta,
+      consola.printf(">>>   canal %2d %-5s estirado %6lu -> %6lu\n", i + 1, SERVOS[i].etiqueta,
                     (unsigned long)rPlano[i], (unsigned long)actual);
       moverCentro(i, actual);
       if (esBidireccional(i) && !otroLadoValido(i)) rOtroLado[i] = otroLadoInicial(rPlano[i]);
     }
     if (munecaCalibrada && (n == 0 || n - 1 == FLEX_MUNECA_ADELANTE || n - 1 == FLEX_MUNECA_LATERAL)) {
-      Serial.printf(">>>   muneca centro R6/R7/R8 %.0f/%.0f/%.0f -> %.0f/%.0f/%.0f\n", muneca.centro[M6],
+      consola.printf(">>>   muneca centro R6/R7/R8 %.0f/%.0f/%.0f -> %.0f/%.0f/%.0f\n", muneca.centro[M6],
                     muneca.centro[M7], muneca.centro[M8], rFiltradaMuneca[M6], rFiltradaMuneca[M7], rFiltradaMuneca[M8]);
       for (int k = 0; k < 3; k++) muneca.centro[k] = rFiltradaMuneca[k];
       guardarMuneca();
     }
     guardarCalibracion();
-    Serial.println(">>> HOME DEL GUANTE tomado y guardado: con el guante en esta postura la mano queda en HOME");
+    consola.println(">>> HOME DEL GUANTE tomado y guardado: con el guante en esta postura la mano queda en HOME");
     imprimirCalibracion();
   } else if (c == 'o') {
-    if (!hayDatos) { Serial.println(">>> Sin datos del guante"); return; }
+    if (!hayDatos) { consola.println(">>> Sin datos del guante"); return; }
     for (int i = desde; i < hasta; i++) {
       if (!esBidireccional(i)) {
-        if (n) Serial.printf(">>> Canal %d no es bidireccional\n", i + 1);
+        if (n) consola.printf(">>> Canal %d no es bidireccional\n", i + 1);
         continue;
       }
       if (esMunecaCompensada(i)) {
-        Serial.printf(">>> Flex %d (muneca): el otro lado se calibra con el comando m\n", i + 1);
+        consola.printf(">>> Flex %d (muneca): el otro lado se calibra con el comando m\n", i + 1);
         continue;
       }
       rOtroLado[i] = (uint32_t)rFiltrada[i];
       if (!otroLadoValido(i))
-        Serial.printf(">>> Flex %d: el otro lado tiene que quedar al menos %d ohm por debajo del centro (%lu)\n",
+        consola.printf(">>> Flex %d: el otro lado tiene que quedar al menos %d ohm por debajo del centro (%lu)\n",
                       i + 1, RANGO_MINIMO_OTRO_LADO, (unsigned long)rPlano[i]);
     }
     guardarCalibracion();
@@ -2481,22 +2995,22 @@ void ejecutarComando(char *linea) {
     iniciarCalibracionGuiada();
   } else if (c == 'h') {
     if (paradaEmergencia) {
-      Serial.println(">>> PARADA DE EMERGENCIA activa: la mano no se mueve (soltar el boton del guante)");
+      consola.println(">>> PARADA DE EMERGENCIA activa: la mano no se mueve (soltar el boton del guante)");
     } else if (bateriaGuanteBaja) {
-      Serial.printf(">>> BATERIA DEL GUANTE BAJA (%.2f V): cargar el guante para volver a mover la mano\n",
+      consola.printf(">>> BATERIA DEL GUANTE BAJA (%.2f V): cargar el guante para volver a mover la mano\n",
                     bateriaGuante_mV / 1000.0);
     } else if (fallaTension) {
       // Rearme despues de una falla de tension: vuelve a seguir al guante
       if (rearmarTension()) homeManual = false;
     } else if (esperandoCero && !homeManual) {
       esperandoCero = false;
-      Serial.println(">>> Sigue al guante con el cero guardado (sin tomar el cero con HOME)");
+      consola.println(">>> Sigue al guante con el cero guardado (sin tomar el cero con HOME)");
     } else if (homeManual) {
       homeManual = false;   // actualizarHome() devuelve el control al guante
-      Serial.println(homeBoton ? ">>> HOME: sigue en HOME por el boton del guante (apretarlo para seguir al guante)"
+      consola.println(homeBoton ? ">>> HOME: sigue en HOME por el boton del guante (apretarlo para seguir al guante)"
                                : ">>> HOME: vuelve a seguir al guante");
     } else if (homeBoton) {
-      Serial.println(">>> HOME pedido con el boton del guante: apretarlo otra vez para seguir al guante");
+      consola.println(">>> HOME pedido con el boton del guante: apretarlo otra vez para seguir al guante");
     } else {
       irAHome(true);
     }
@@ -2508,7 +3022,7 @@ void ejecutarComando(char *linea) {
       munecaModoComun = linea[1] == '1';
       memoria.putBool("modoComun", munecaModoComun);
     }
-    Serial.printf(">>> Muneca: %s (y0 = cuenta anterior, y1 = con corrimiento comun)\n",
+    consola.printf(">>> Muneca: %s (y0 = cuenta anterior, y1 = con corrimiento comun)\n",
                   munecaModoComun ? "con CORRIMIENTO COMUN de los 3 flex" : "cuenta ANTERIOR (sin corrimiento comun)");
   } else if (c == 'e') {
     if (linea[1] == '0' || linea[1] == '1') {
@@ -2525,24 +3039,24 @@ void ejecutarComando(char *linea) {
     imprimirCalibracion();
   } else if (c == 's') {
     imprimirCalibracion();
-    Serial.printf(">>> Recibidos %lu  perdidos %lu  largo distinto %lu\n", (unsigned long)recibidos,
+    consola.printf(">>> Recibidos %lu  perdidos %lu  largo distinto %lu\n", (unsigned long)recibidos,
                   (unsigned long)perdidos, (unsigned long)largoDistinto);
     comandoTension("");
     if (bateriaGuante_mV)
-      Serial.printf(">>> BATERIA DEL GUANTE: %.2f V%s%s\n", bateriaGuante_mV / 1000.0, textoCargaGuante(),
+      consola.printf(">>> BATERIA DEL GUANTE: %.2f V%s%s\n", bateriaGuante_mV / 1000.0, textoCargaGuante(),
                     bateriaGuanteBaja ? " | BAJA: mano bloqueada en HOME hasta cargar" : "");
     else
-      Serial.println(">>> BATERIA DEL GUANTE: el guante no la puede medir (o no llego ningun paquete)");
+      consola.println(">>> BATERIA DEL GUANTE: el guante no la puede medir (o no llego ningun paquete)");
     int mode1 = leerRegistroPCA(PCA_MODE1), prescale = leerRegistroPCA(PCA_PRESCALE);
     if (mode1 < 0)
-      Serial.println(">>> PCA9685: NO RESPONDE por I2C: revisar SDA (GPIO21), SCL (GPIO22), VCC y GND del PCA9685");
+      consola.println(">>> PCA9685: NO RESPONDE por I2C: revisar SDA (GPIO21), SCL (GPIO22), VCC y GND del PCA9685");
     else
-      Serial.printf(">>> PCA9685: responde por I2C (0x40) | MODE1 0x%02X%s | prescale %d (esperado %d) | se reinicio %lu veces\n",
+      consola.printf(">>> PCA9685: responde por I2C (0x40) | MODE1 0x%02X%s | prescale %d (esperado %d) | se reinicio %lu veces\n",
                     mode1, mode1 & PCA_MODE1_SLEEP ? " DORMIDO" : mode1 & PCA_MODE1_EXTCLK ? " RELOJ EXTERNO" : "",
                     prescale, prescaleEsperado,
                     (unsigned long)reiniciosPCA);
   } else if (c == 't' && n) {
-    if (paradaEmergencia) Serial.println(">>> PARADA DE EMERGENCIA activa: no se prueban servos");
+    if (paradaEmergencia) consola.println(">>> PARADA DE EMERGENCIA activa: no se prueban servos");
     else probarServo(n - 1);
   } else if (c == 'a' && n) {
     int plano, doblado, otro;
@@ -2553,29 +3067,49 @@ void ejecutarComando(char *linea) {
       if (leidos == 3 && esBidireccional(n - 1)) SERVOS[n - 1].anguloOtroLado = constrain(otro, 0, 180);
       imprimirCalibracion();
     } else {
-      Serial.println(">>> Uso: a3 10 170  (servo 3: estirado 10 gr, doblado 170 gr)");
-      Serial.println(">>>      a7 100 120 76  (muneca lateral: centro 100, menique 120, pulgar 76)");
+      consola.println(">>> Uso: a3 10 170  (servo 3: estirado 10 gr, doblado 170 gr)");
+      consola.println(">>>      a7 100 120 76  (muneca lateral: centro 100, menique 120, pulgar 76)");
     }
   } else if (c == 'w') {
     modoAjuste = !modoAjuste;
-    Serial.println(modoAjuste ? ">>> MODO AJUSTE de potenciometros: con el dedo ESTIRADO dejar los de arriba (A...)"
+    consola.println(modoAjuste ? ">>> MODO AJUSTE de potenciometros: con el dedo ESTIRADO dejar los de arriba (A...)"
                                 " entre 16000 y 21000 y doblando que no lleguen a TOPE (w para salir)"
                               : ">>> Fin del modo ajuste");
   } else if (c == 'r') {
     recibidos = perdidos = largoDistinto = 0;
-    Serial.println(">>> Contadores reiniciados");
+    consola.println(">>> Contadores reiniciados");
   }
 }
 
+// Una linea del USB: cuadro de la camara, 0 / X de la PC o comando del monitor
+void procesarLineaSerie(char *linea) {
+  while (*linea == ' ') linea++;
+  if (!*linea) return;
+  // Cuadro de la camara: "C " y 15 numeros (C MAYUSCULA y numeros: "c" sola sigue siendo la calibracion)
+  if (linea[0] == 'C' && (linea[1] == ' ' || linea[1] == '-' || isdigit((unsigned char)linea[1]))) {
+    if (!procesarCuadroCamara(linea)) camErrores++;
+    return;
+  }
+  if (strcmp(linea, "0") == 0) { comandoHomeCamara(); return; }       // tecla H de la PC
+  if (strcmp(linea, "X") == 0) { comandoSueltosCamara(); return; }    // tecla X de la PC
+  ejecutarComando(linea);
+}
+
 void leerComandos() {
-  static char linea[32];
+  static char linea[200];   // un cuadro de la camara tiene ~90 caracteres
   static int largo = 0;
+  static bool desbordada = false;
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
-      if (largo) { linea[largo] = 0; ejecutarComando(linea); largo = 0; }
+      if (desbordada) camErrores++;   // linea demasiado larga: se descarta entera
+      else if (largo) { linea[largo] = 0; procesarLineaSerie(linea); }
+      largo = 0;
+      desbordada = false;
     } else if (largo < (int)sizeof(linea) - 1) {
       linea[largo++] = c;
+    } else {
+      desbordada = true;
     }
   }
 }
@@ -2587,6 +3121,7 @@ void setup() {
   // Buffer grande: imprimir una linea no frena el programa mientras sale por
   // el USB (a 115200 baudios cada linea del historial tarda ~12 ms)
   Serial.setTxBufferSize(2048);
+  Serial.setRxBufferSize(1024);   // modo camara: llegan ~30 cuadros por segundo de ~90 caracteres
   Serial.begin(115200);
   delay(500);
 
@@ -2595,11 +3130,12 @@ void setup() {
                            "watchdog int", "watchdog tarea", "watchdog", "deep sleep",
                            "BROWNOUT", "SDIO"};
   esp_reset_reason_t motivo = esp_reset_reason();
-  Serial.printf("\nMotivo del reinicio: %s\n", motivo <= ESP_RST_SDIO ? motivos[motivo] : "?");
-  Serial.println("\n=== MANO ROBOT: 8 FLEX + 9 POTENCIOMETROS -> 16 SERVOS (ESP32 + PCA9685) ===");
+  consola.printf("\nMotivo del reinicio: %s\n", motivo <= ESP_RST_SDIO ? motivos[motivo] : "?");
+  consola.println("\n=== MANO ROBOT: 8 FLEX + 9 POTENCIOMETROS -> 16 SERVOS (ESP32 + PCA9685) ===");
 
   memoria.begin("mano", false);
   cargarCalibracion();
+  prepararCamara();
 
   // Proteccion por baja tension: si no se lee nada, el divisor no esta conectado
   analogSetPinAttenuation(PIN_TENSION, ADC_11db);   // rango hasta ~3.1 V en el pin
@@ -2613,16 +3149,16 @@ void setup() {
   tension /= 20;
   divisorConectado = tension >= TENSION_SIN_DIVISOR;
   if (divisorConectado)
-    Serial.printf("Tension de los servos: %.2f V (proteccion: critica < %.1f V -> HOME, corte < %.1f V)\n",
+    consola.printf("Tension de los servos: %.2f V (proteccion: critica < %.1f V -> HOME, corte < %.1f V)\n",
                   tension, TENSION_CRITICA, TENSION_CORTE);
   else
-    Serial.printf("ATENCION: no hay tension en los servos (GPIO%d): fuente apagada o divisor desconectado."
+    consola.printf("ATENCION: no hay tension en los servos (GPIO%d): fuente apagada o divisor desconectado."
                   " La proteccion se activa sola con mas de %.1f V\n", PIN_TENSION, TENSION_RECUPERADA);
 
   Wire.begin(I2C_SDA, I2C_SCL);
   Wire.beginTransmission(PCA_DIRECCION);
   if (Wire.endTransmission() != 0)
-    Serial.println("ATENCION: el PCA9685 NO RESPONDE por I2C: revisar SDA (GPIO21), SCL (GPIO22), VCC y GND");
+    consola.println("ATENCION: el PCA9685 NO RESPONDE por I2C: revisar SDA (GPIO21), SCL (GPIO22), VCC y GND");
   // 50 Hz; los canales sin servo quedan apagados (servo suelto)
   configurarPCA();
 
@@ -2636,37 +3172,39 @@ void setup() {
   }
   escribirTodosEnHomeDeAUno();
   tEnHome = millis();
-  Serial.println(">>> HOME: mano en posicion de HOME (sigue al guante cuando este conectado y calibrado)");
+  consola.println(">>> HOME: mano en posicion de HOME (sigue al guante cuando este conectado y calibrado)");
 
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   esp_wifi_set_channel(CANAL_ESPNOW, WIFI_SECOND_CHAN_NONE);
 
-  Serial.printf("Mi MAC: %s  Canal: %d\n", WiFi.macAddress().c_str(), CANAL_ESPNOW);
-  Serial.println("Comandos: c = calibracion guiada | p/d = estirado/doblado actual (p3 = solo canal 3, de 1 a 16)");
-  Serial.println("          z = HOME DEL GUANTE: la postura actual del guante = HOME de la mano (mantiene los recorridos)");
-  Serial.println("          i14 = dar vuelta el sentido del potenciometro del canal 14");
-  Serial.println("          m = calibracion de muneca (flex 6, 7 y 8 juntos) | x = quitar compensacion de muneca");
-  Serial.println("          o7 = otro lado actual de la muneca | a7 100 120 76 = angulos muneca lateral");
-  Serial.println("          s = ver calibracion | t3 = probar servo 3 | a3 10 170 = angulos servo 3 | r = contadores");
-  Serial.println("          h = ir a HOME y quedarse (h otra vez = seguir al guante; tambien rearma tras falla de tension)");
-  Serial.println("          v = ver tension de los servos | v 5.12 = corregir con lo que marca el tester");
-  Serial.println("          w = modo ajuste de potenciometros (solo muestra los potenciometros)");
-  Serial.println("          k = compensacion del pulgar (k 0.4 = cambiar K) | g = ganancia (g13 1.6 = canal 13; 1 = sin ganancia)");
-  Serial.println("          e = correccion automatica de deriva (e0 apagar, e1 prender)");
-  Serial.println("Botones del guante: PARADA (quieta donde esta) | HOME (HOME y quieta; otra vez: toma el CERO y sigue) | CAL (c y despues m)");
+  consola.printf("Mi MAC: %s  Canal: %d\n", WiFi.macAddress().c_str(), CANAL_ESPNOW);
+  consola.println("Comandos: c = calibracion guiada | p/d = estirado/doblado actual (p3 = solo canal 3, de 1 a 16)");
+  consola.println("          z = HOME DEL GUANTE: la postura actual del guante = HOME de la mano (mantiene los recorridos)");
+  consola.println("          i14 = dar vuelta el sentido del potenciometro del canal 14");
+  consola.println("          m = calibracion de muneca (flex 6, 7 y 8 juntos) | x = quitar compensacion de muneca");
+  consola.println("          o7 = otro lado actual de la muneca | a7 100 120 76 = angulos muneca lateral");
+  consola.println("          s = ver calibracion | t3 = probar servo 3 | a3 10 170 = angulos servo 3 | r = contadores");
+  consola.println("          h = ir a HOME y quedarse (h otra vez = seguir al guante; tambien rearma tras falla de tension)");
+  consola.println("          v = ver tension de los servos | v 5.12 = corregir con lo que marca el tester");
+  consola.println("          w = modo ajuste de potenciometros (solo muestra los potenciometros)");
+  consola.println("          k = compensacion del pulgar (k 0.4 = cambiar K) | g = ganancia (g13 1.6 = canal 13; 1 = sin ganancia)");
+  consola.println("          e = correccion automatica de deriva (e0 apagar, e1 prender)");
+  consola.println("Botones del guante: PARADA (quieta donde esta) | HOME (HOME y quieta; otra vez: toma el CERO y sigue) | CAL (c y despues m)");
+  consola.println("MODO CAMARA (boton CAMARA de la pagina): sigue a la PC por este USB (C a0 ... a14) | vc 200 = velocidad"
+                 " | desde la PC: 0 = HOME, X = servos sueltos");
 
   cola = xQueueCreate(20, sizeof(Recepcion));
   if (esp_now_init() != ESP_OK) {
-    Serial.println("ERROR: esp_now_init");
+    consola.println("ERROR: esp_now_init");
     while (true) delay(1000);
   }
   esp_now_register_recv_cb(onRecibido);
 
   if (calibrandoInicio && !CERO_CON_HOME)
-    Serial.println("Calibrando: mantener la mano del guante ESTIRADA, los dedos JUNTOS y la muneca DERECHA hasta que aparezca la calibracion...");
+    consola.println("Calibrando: mantener la mano del guante ESTIRADA, los dedos JUNTOS y la muneca DERECHA hasta que aparezca la calibracion...");
   else if (calibrandoInicio)
-    Serial.println("Esperando al guante (despues: guante puesto, mano recta, HOME -> HOME para tomar el cero)...");
+    consola.println("Esperando al guante (despues: guante puesto, mano recta, HOME -> HOME para tomar el cero)...");
   else {
     imprimirCalibracion();
     imprimirEncabezado();
@@ -2690,12 +3228,15 @@ void loop() {
   // paquete, procesar() avisa "Senal recuperada" y actualizarHome() le
   // devuelve el control al guante
   if (tUltimoRx && !sinSenalAvisado && millis() - tUltimoRx > TIMEOUT_SENAL_MS) {
-    if (!VOLVER_HOME_SIN_SENAL)
-      Serial.println(">>> SIN SENAL del guante (servos quietos en la ultima posicion). Esperando al guante...");
+    if (modoCamara)
+      consola.println(">>> SIN SENAL del guante: en modo camara la mano sigue a la camara (sin la PARADA ni el HOME"
+                     " del guante; X o H en la PC). Esperando al guante...");
+    else if (!VOLVER_HOME_SIN_SENAL)
+      consola.println(">>> SIN SENAL del guante (servos quietos en la ultima posicion). Esperando al guante...");
     else if (paradaEmergencia)
-      Serial.println(">>> SIN SENAL del guante con PARADA DE EMERGENCIA: la mano se queda quieta. Esperando al guante...");
+      consola.println(">>> SIN SENAL del guante con PARADA DE EMERGENCIA: la mano se queda quieta. Esperando al guante...");
     else
-      Serial.println(">>> SIN SENAL del guante: la mano va a HOME. Esperando al guante...");
+      consola.println(">>> SIN SENAL del guante: la mano va a HOME. Esperando al guante...");
     sinSenalAvisado = true;
     if (VOLVER_HOME_SIN_SENAL) irAHome(false);
   }
@@ -2704,20 +3245,23 @@ void loop() {
   revisarPCA();
   actualizarHome();
   actualizarServos();
+  actualizarCamara();       // modo camara: sigue a la PC
   enviarEstadoAlGuante();
+  enviarEstadoWeb();        // tension y estado para la pagina del guante
+  enviarTextosAlGuante();   // mensajes para la consola de la pagina
 
   // Nunca llego un paquete: avisar cada 3 s (si no, el receptor queda en silencio)
   static uint32_t ultimoAvisoEspera = millis();
   if (!hayDatos && !largoDistinto && millis() - ultimoAvisoEspera > 3000) {
     ultimoAvisoEspera = millis();
-    Serial.println(">>> ESPERANDO AL GUANTE: no llego ningun paquete. Revisar que la C3 este encendida "
-                   "y tenga grabado \"5. Guante - ESP32-C3(Transmisor)\" (y no otra prueba)");
+    consola.println(">>> ESPERANDO AL GUANTE: no llego ningun paquete. Revisar que la C3 este encendida "
+                   "y tenga grabado \"5. Guante - ESP32-C3(Transmisor)\" (no otra prueba)");
   }
 
   static uint32_t ultimoAvisoLargo = 0;
   if (largoDistinto && millis() - ultimoAvisoLargo > 5000) {
     ultimoAvisoLargo = millis();
-    Serial.printf(">>> %lu paquetes de largo distinto: revisar que paquete.h sea igual en los dos proyectos\n",
+    consola.printf(">>> %lu paquetes de largo distinto: revisar que paquete.h sea igual en los dos proyectos\n",
                   (unsigned long)largoDistinto);
   }
 }

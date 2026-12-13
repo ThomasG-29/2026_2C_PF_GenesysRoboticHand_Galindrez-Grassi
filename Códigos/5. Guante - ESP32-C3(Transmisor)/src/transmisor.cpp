@@ -31,8 +31,11 @@
 // cambia la tension (ver CARGA mas abajo) y se manda a la mano (estadoCarga).
 //
 // BOTONES Y LEDS (ver BOTONES mas abajo):
-//   PARADA (con retencion): apretado = la mano queda quieta donde esta hasta
-//          soltarlo. LED parpadeando mientras esta activa.
+//   PARADA (con retencion): cada toque (apretarlo o soltarlo) activa o libera la
+//          parada: la mano queda quieta donde esta. Es UN solo estado compartido
+//          con el boton PARADA de la pagina: lo que se activa en uno se libera
+//          desde el otro. LED parpadeando mientras esta activa (el LED manda, no
+//          la posicion del boton).
 //   HOME   (sin retencion): igual que h en el receptor: la mano va a HOME y se
 //          queda ahi hasta volver a apretarlo. LED fijo mientras esta en HOME.
 //   CAL    (sin retencion): calibracion completa en la mano (c y despues m: dedos
@@ -45,6 +48,20 @@
 //                             muneca adelante / al menique / al pulgar)
 //            doble destello = abrir y separar los dedos
 //          Al terminar queda fijo 2 s y se apaga.
+//          La pregunta s/n tambien se puede contestar desde la pagina web.
+//
+// PAGINA WEB (ver PAGINA WEB mas abajo):
+//   El guante crea su propia red WiFi (AP_NOMBRE, clave AP_CLAVE) en el mismo
+//   canal que ESP-NOW. Desde la notebook: conectarse a esa red y abrir
+//   http://192.168.4.1 -> bateria, carga, comunicacion con la mano, parada,
+//   HOME, sensores, mensajes del monitor y comandos (b, s/n).
+//   Botones PARADA, HOME y CAL en la pagina: hacen lo mismo que los del guante
+//   (cada uno comparte el estado con el del guante: se activa en uno y se
+//   libera en el otro).
+//   Con "5. Mano - ESP32(Receptor)" ademas: tension de los servos, que esta
+//   haciendo la mano, paquetes perdidos, sus mensajes ("MANO: ...") y la
+//   CALIBRACION GUIADA: al calibrar (boton CAL del guante o de la pagina) la
+//   pagina muestra cada paso (que hacer con la mano y la muneca) y cuanto falta.
 // =====================================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -53,7 +70,48 @@
 #include <Wire.h>
 #include <Adafruit_ADS1X15.h>
 #include <Preferences.h>
+#include <WebServer.h>
 #include "paquete.h"
+#include "pagina.h"
+
+// =====================================================
+// CONSOLA: todo lo que se imprime sale por el monitor serie (igual que antes)
+// y ademas se guarda para la pagina web. Las lineas del historial ("ENVIADO
+// ...") no se guardan: en la pagina se ven como valores en vivo.
+// =====================================================
+#define CONSOLA_LINEAS 40     // lineas que recuerda para la pagina
+#define CONSOLA_LARGO  210    // caracteres por linea (lo que sobra se corta; "MANO: " + TEXTO_LARGO)
+
+class Consola : public Print {
+public:
+  uint32_t total = 0;   // lineas guardadas desde que arranco (numera cada linea)
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *buf, size_t n) override {
+    Serial.write(buf, n);
+    for (size_t i = 0; i < n; i++) guardar(buf[i]);
+    return n;
+  }
+  // Linea numero k (sirve para las ultimas CONSOLA_LINEAS)
+  const char *linea(uint32_t k) { return lineas[k % CONSOLA_LINEAS]; }
+private:
+  char lineas[CONSOLA_LINEAS][CONSOLA_LARGO];
+  char actual[CONSOLA_LARGO];
+  uint8_t largo = 0;
+  void guardar(char c) {
+    if (c == '\r') return;
+    if (c != '\n') {
+      if (largo < CONSOLA_LARGO - 1) actual[largo++] = c;
+      return;
+    }
+    actual[largo] = 0;
+    if (largo && strncmp(actual, "ENVIADO", 7) != 0) {
+      memcpy(lineas[total % CONSOLA_LINEAS], actual, largo + 1);
+      total++;
+    }
+    largo = 0;
+  }
+};
+Consola consola;
 
 // MAC del receptor (ESP32, COM3)
 uint8_t macReceptor[] = {0x20, 0x9B, 0xA9, 0x69, 0x0C, 0x00};
@@ -63,6 +121,13 @@ uint8_t macReceptor[] = {0x20, 0x9B, 0xA9, 0x69, 0x0C, 0x00};
 #define POTENCIA_TX WIFI_POWER_8_5dBm
 
 #define PERIODO_ENVIO_MS 40   // 25 paquetes por segundo
+
+// Red WiFi propia del guante para la pagina web (ver PAGINA WEB).
+// La clave tiene que tener 8 caracteres o mas (si no, la red no se crea).
+// Con la red prendida la radio transmite todo el tiempo: la bateria dura menos.
+#define AP_NOMBRE       "Genesys-RoboticHand"
+#define AP_CLAVE        "genesys2026"
+#define AP_MAX_CLIENTES 2
 
 // =====================================================
 // HARDWARE (igual que Conexionado_guante-v3)
@@ -153,9 +218,21 @@ Adafruit_ADS1115 ads;
                                       //    (una LiPo nunca llega tan abajo: el TP4056 la corta)
 #define TIEMPO_BATERIA_MS     5000    // tiene que estar baja (o cargada) este tiempo seguido
 #define PERIODO_BATERIA_MS    200     // cada cuanto se mide (una lectura del ADS, ~1.2 ms)
+// La tension tiene un ripple real de unos +-20-30 mV: la radio (WiFi de la pagina + ESP-NOW
+// cada 40 ms) consume a rafagas y la bateria baja unos mV en cada una. Por eso:
+//   - mediana de las ultimas MEDIANA_BATERIA lecturas: descarta las que caen en una rafaga
+//   - "bateria": filtro de ~1 s -> proteccion (bloqueo / desbloqueo) y deteccion de carga
+//   - "bateriaMostrada": filtro de ~TAU_BATERIA_MOSTRADA_S -> lo que se ve (pagina, mano,
+//     historial). En la zona media de la LiPo 10 mV son ~4 % en la pagina: sin este filtro
+//     el porcentaje saltaba 10-15 puntos.
+#define MEDIANA_BATERIA        5
+#define TAU_BATERIA_MOSTRADA_S 20.0f
+#define SALTO_BATERIA_MOSTRADA 0.15f  // V: una diferencia mayor es un cambio real (divisor
+                                      //    reconectado...): lo mostrado salta sin esperar
 
 Preferences memoria;
-float bateria = 0;              // tension de la bateria (V, filtrada)
+float bateria = 0;              // tension de la bateria (V, filtrada ~1 s: proteccion y carga)
+float bateriaMostrada = 0;      // tension de la bateria (V, filtrada ~20 s: para mostrar)
 float factorBateria = 1.0f;     // correccion por la tolerancia de las resistencias (comando b)
 bool bateriaBaja = false;       // bloqueo: se guarda en la memoria hasta que se carga
 bool avisoBateria = false;
@@ -231,7 +308,7 @@ typedef struct {
 
 Boton botonParada = {PIN_BOTON_PARADA}, botonHome = {PIN_BOTON_HOME}, botonCal = {PIN_BOTON_CAL};
 
-bool paradaEmergencia = false;
+bool paradaEmergencia = false;  // boton del guante apretado O parada de la pagina
 uint32_t tParada = 0;            // cuando se activo la parada (para el parpadeo)
 bool homeGuante = false;
 uint8_t pedidosCal = 0;
@@ -247,17 +324,48 @@ volatile bool manoCalibrando = false;
 volatile uint8_t manoPatron = LED_CAL_NO;   // patron del LED segun la fase de la calibracion
 volatile uint32_t tEstadoMano = 0;          // cuando llego el ultimo (0 = nunca)
 
+// Lo que avisa la mano para la pagina (PaqueteManoEstado). Una mano con el programa
+// anterior a la pagina web no lo manda: en la pagina queda "sin dato".
+volatile uint16_t manoTension_mV = 0;
+volatile uint8_t manoEstadoTension = TENSION_SIN_MEDIR;
+volatile uint8_t manoModo = MODO_HOME;
+volatile uint32_t manoRecibidos = 0, manoPerdidos = 0;
+volatile uint32_t tInfoMano = 0;            // cuando llego el ultimo (0 = nunca)
+volatile uint8_t calPasoMano = 0, calPasosMano = 0, calIndicacionMano = 0;   // paso de la calibracion
+volatile uint16_t calRestanteMano_ds = 0, calDuracionMano_ds = 0;
+
+// Mensajes de la mano (PaqueteTexto): llegan en la tarea del WiFi y se pasan a
+// la consola en loop() (revisarTextosMano)
+QueueHandle_t colaTextosMano;
+#define TEXTOS_MANO_EN_COLA 12
+
 // =====================================================
 
 volatile uint32_t ackOk = 0, ackFallidos = 0;
+
+// MANO SIN RESPONDER: cada paquete sin ACK se reintenta muchas veces a baja
+// velocidad y, mandando cada 40 ms, la radio queda ocupada casi todo el tiempo:
+// la red WiFi de la pagina deja de salir y no aparece en la notebook
+// (verificado 2026-12-12 con la mano apagada). Por eso, despues de
+// MANO_AUSENTE_FALLOS envios seguidos sin ACK (~1 s), se sigue leyendo cada
+// 40 ms (la pagina se ve en vivo) pero se manda 1 de cada MANO_AUSENTE_ENVIAR_CADA_N
+// (~400 ms). Con el primer ACK vuelve solo a mandar cada 40 ms.
+#define MANO_AUSENTE_FALLOS         25
+#define MANO_AUSENTE_ENVIAR_CADA_N  10
+volatile uint32_t fallosSeguidos = 0;   // envios seguidos sin ACK
 
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 0)
 void onEnviado(const wifi_tx_info_t *info, esp_now_send_status_t estado) {
 #else
 void onEnviado(const uint8_t *mac, esp_now_send_status_t estado) {
 #endif
-  if (estado == ESP_NOW_SEND_SUCCESS) ackOk++;
-  else ackFallidos++;
+  if (estado == ESP_NOW_SEND_SUCCESS) {
+    ackOk++;
+    fallosSeguidos = 0;
+  } else {
+    ackFallidos++;
+    fallosSeguidos++;
+  }
 }
 
 // Paquete de vuelta de la mano: si esta calibrando (para el LED de calibracion)
@@ -266,6 +374,31 @@ void onRecibido(const esp_now_recv_info_t *info, const uint8_t *datos, int largo
 #else
 void onRecibido(const uint8_t *mac, const uint8_t *datos, int largo) {
 #endif
+  if (largo < 1) return;
+  if (datos[0] == TIPO_MANO_ESTADO && largo == sizeof(PaqueteManoEstado)) {
+    PaqueteManoEstado e;
+    memcpy(&e, datos, sizeof(e));
+    manoTension_mV = e.tension_mV;
+    manoEstadoTension = e.estadoTension;
+    manoModo = e.modo;
+    manoRecibidos = e.recibidos;
+    manoPerdidos = e.perdidos;
+    calPasoMano = e.calPaso;
+    calPasosMano = e.calPasos;
+    calIndicacionMano = e.calIndicacion;
+    calRestanteMano_ds = e.calRestante_ds;
+    calDuracionMano_ds = e.calDuracion_ds;
+    tInfoMano = millis();
+    return;
+  }
+  if (datos[0] == TIPO_TEXTO && largo > 1 && largo <= (int)sizeof(PaqueteTexto)) {
+    char texto[TEXTO_LARGO];
+    int n = min(largo - 1, TEXTO_LARGO - 1);
+    memcpy(texto, datos + 1, n);
+    texto[n] = 0;
+    xQueueSend(colaTextosMano, texto, 0);   // cola llena: se pierde esa linea
+    return;
+  }
   if (largo != sizeof(PaqueteMano) || datos[0] != TIPO_MANO) return;
   const PaqueteMano *m = (const PaqueteMano *)datos;
   manoCalibrando = m->calibrando;
@@ -298,51 +431,77 @@ bool leerBoton(Boton &b) {
   return false;
 }
 
-void activarParada(bool activa) {
+// Parada: un solo estado para el boton del guante y el de la pagina. Cada toque
+// de cualquiera de los dos la activa o la libera (el boton del guante es con
+// retencion: apretarlo y soltarlo cuentan como un toque cada uno).
+// quien = "BOTON PARADA" o "PAGINA (PARADA)"
+void fijarParada(bool activa, const char *quien) {
+  if (activa == paradaEmergencia) return;
   paradaEmergencia = activa;
   tParada = millis();
-  Serial.println(activa ? ">>> BOTON PARADA: PARADA DE EMERGENCIA, la mano queda quieta (soltar el boton para seguir)"
-                        : ">>> BOTON PARADA: parada liberada, la mano vuelve a seguir al guante");
+  if (activa) consola.printf(">>> %s: PARADA DE EMERGENCIA, la mano queda quieta\n", quien);
+  else consola.printf(">>> %s: parada liberada, la mano vuelve a seguir al guante\n", quien);
+}
+
+// MODO CAMARA (boton de la pagina): la mano deja de seguir a los sensores del
+// guante y sigue a la camara (programa de la PC conectado por USB a la mano,
+// ver MODO CAMARA en el receptor). El guante sigue mandando paquetes (con modoCamara = 1) para que la
+// PARADA y HOME sigan llegando a la mano y la pagina siga viendo su estado.
+// No se guarda: al reiniciar el guante vuelve al modo guante.
+bool modoCamara = false;
+
+void fijarModoCamara(bool camara) {
+  if (camara == modoCamara) return;
+  if (camara && (calPorConfirmar || ledCal == LEDCAL_ESPERANDO || ledCal == LEDCAL_CALIBRANDO)) {
+    consola.println(">>> PAGINA (MODO): no se cambia a modo camara durante una calibracion");
+    return;
+  }
+  modoCamara = camara;
+  consola.println(camara ? ">>> MODO CAMARA: la mano deja de seguir al guante y sigue a la camara de la PC"
+                         : ">>> MODO GUANTE: la mano vuelve a seguir al guante");
+}
+
+// Home (sin retencion): cada toque cambia de estado. Con la parada activa no
+// hace nada (la mano no se puede mover). quien = "BOTON HOME" o "PAGINA (HOME)"
+void alternarHome(const char *quien) {
+  if (paradaEmergencia) {
+    consola.printf(">>> %s: ignorado, hay una PARADA DE EMERGENCIA\n", quien);
+    return;
+  }
+  homeGuante = !homeGuante;
+  if (homeGuante) consola.printf(">>> %s: la mano va a HOME y se queda ahi (apretar otra vez para seguir al guante)\n", quien);
+  else consola.printf(">>> %s: la mano vuelve a seguir al guante\n", quien);
+}
+
+// Calibracion (sin retencion): cada toque pregunta (monitor y pagina) si se
+// quiere calibrar; la calibracion guiada arranca recien al responder s
+void pedirCalibracion(const char *quien) {
+  if (modoCamara) {
+    consola.printf(">>> %s: ignorado, en modo camara no se calibra el guante\n", quien);
+  } else if (ledCal == LEDCAL_ESPERANDO || ledCal == LEDCAL_CALIBRANDO) {
+    consola.printf(">>> %s: ignorado, ya hay una calibracion en curso\n", quien);
+  } else if (calPorConfirmar) {
+    consola.printf(">>> %s: falta responder: s = calibrar | n = cancelar\n", quien);
+  } else {
+    calPorConfirmar = true;
+    tCalPorConfirmar = millis();
+    consola.printf("\n>>> %s: Desea calibrar la mano? (~61 s)\n"
+                  ">>>   s + Enter = SI | n + Enter = NO  (se cancela sola en %d s)\n",
+                  quien, CAL_CONFIRMAR_MS / 1000);
+  }
 }
 
 // Se llama muy seguido (tambien entre lectura y lectura de los sensores para
 // no perder un toque corto)
 void revisarBotones() {
-  // Parada (con retencion): vale el estado del boton
-  if (leerBoton(botonParada)) activarParada(botonParada.estable);
-
-  // Home (sin retencion): cada toque cambia de estado. Con la parada activa no
-  // hace nada (la mano no se puede mover)
-  if (leerBoton(botonHome) && botonHome.estable) {
-    if (paradaEmergencia) {
-      Serial.println(">>> BOTON HOME: ignorado, hay una PARADA DE EMERGENCIA");
-    } else {
-      homeGuante = !homeGuante;
-      Serial.println(homeGuante ? ">>> BOTON HOME: la mano va a HOME y se queda ahi (apretar otra vez para seguir al guante)"
-                                : ">>> BOTON HOME: la mano vuelve a seguir al guante");
-    }
-  }
-
-  // Calibracion (sin retencion): cada toque pregunta por el monitor si se
-  // quiere calibrar; la calibracion guiada arranca recien al responder s
-  if (leerBoton(botonCal) && botonCal.estable) {
-    if (ledCal == LEDCAL_ESPERANDO || ledCal == LEDCAL_CALIBRANDO) {
-      Serial.println(">>> BOTON CAL: ignorado, ya hay una calibracion en curso");
-    } else if (calPorConfirmar) {
-      Serial.println(">>> BOTON CAL: falta responder: s = calibrar | n = cancelar");
-    } else {
-      calPorConfirmar = true;
-      tCalPorConfirmar = millis();
-      Serial.printf("\n>>> BOTON CAL: Desea calibrar la mano? (~61 s)\n"
-                    ">>>   s + Enter = SI | n + Enter = NO  (se cancela sola en %d s)\n",
-                    CAL_CONFIRMAR_MS / 1000);
-    }
-  }
+  if (leerBoton(botonParada)) fijarParada(!paradaEmergencia, "BOTON PARADA");
+  if (leerBoton(botonHome) && botonHome.estable) alternarHome("BOTON HOME");
+  if (leerBoton(botonCal) && botonCal.estable) pedirCalibracion("BOTON CAL");
 
   // Sin respuesta a tiempo: se cancela
   if (calPorConfirmar && millis() - tCalPorConfirmar >= CAL_CONFIRMAR_MS) {
     calPorConfirmar = false;
-    Serial.println(">>> BOTON CAL: sin respuesta, calibracion cancelada");
+    consola.println(">>> BOTON CAL: sin respuesta, calibracion cancelada");
   }
 }
 
@@ -350,14 +509,16 @@ void revisarBotones() {
 void responderCal(bool si) {
   calPorConfirmar = false;
   if (!si) {
-    Serial.println(">>> BOTON CAL: calibracion cancelada");
+    consola.println(">>> BOTON CAL: calibracion cancelada");
+  } else if (modoCamara) {
+    consola.println(">>> BOTON CAL: ignorado, en modo camara no se calibra el guante");
   } else if (ledCal == LEDCAL_ESPERANDO || ledCal == LEDCAL_CALIBRANDO) {
-    Serial.println(">>> BOTON CAL: ignorado, ya hay una calibracion en curso");
+    consola.println(">>> BOTON CAL: ignorado, ya hay una calibracion en curso");
   } else {
     pedidosCal++;
     ledCal = LEDCAL_ESPERANDO;
     tLedCal = millis();
-    Serial.println(">>> BOTON CAL: calibracion pedida a la mano");
+    consola.println(">>> BOTON CAL: calibracion pedida a la mano");
   }
 }
 
@@ -408,18 +569,18 @@ void actualizarLeds() {
         tLedCal = ahora;
       } else if (ahora - tLedCal >= CAL_ESPERA_MANO_MS) {
         ledCal = LEDCAL_APAGADO;
-        Serial.println(hayMano ? ">>> BOTON CAL: la mano no pudo calibrar (todavia sin datos del guante: ver su monitor)"
+        consola.println(hayMano ? ">>> BOTON CAL: la mano no pudo calibrar (todavia sin datos del guante: ver su monitor)"
                                : ">>> BOTON CAL: la mano no responde (sin comunicacion)");
       }
       break;
     case LEDCAL_CALIBRANDO:
       if (!hayMano) {
         ledCal = LEDCAL_APAGADO;
-        Serial.println(">>> CALIBRACION: se perdio la comunicacion con la mano");
+        consola.println(">>> CALIBRACION: se perdio la comunicacion con la mano");
       } else if (!manoCalibrando) {
         ledCal = LEDCAL_TERMINADO;
         tLedCal = ahora;
-        Serial.println(">>> CALIBRACION terminada");
+        consola.println(">>> CALIBRACION terminada");
       }
       break;
   }
@@ -471,6 +632,34 @@ float leerBateria() {
 
 bool bateriaMedible() { return bateria >= BATERIA_SIN_MEDICION; }
 
+// Mediana de las ultimas MEDIANA_BATERIA lecturas (con menos lecturas, de las que haya)
+float medianaBateria(float v) {
+  static float ultimas[MEDIANA_BATERIA];
+  static int pos = 0, cant = 0;
+  ultimas[pos] = v;
+  pos = (pos + 1) % MEDIANA_BATERIA;
+  if (cant < MEDIANA_BATERIA) cant++;
+  float o[MEDIANA_BATERIA];
+  for (int i = 0; i < cant; i++) {   // ordenamiento por insercion (son 5 valores)
+    float x = ultimas[i];
+    int j = i - 1;
+    while (j >= 0 && o[j] > x) { o[j + 1] = o[j]; j--; }
+    o[j + 1] = x;
+  }
+  return o[cant / 2];
+}
+
+// Lo que se muestra sigue a "bateria" despacio, salvo un cambio grande (salta) y al
+// encender: hasta que arranca el WiFi la tension esta unos 40 mV mas alta y, con el
+// filtro lento, lo mostrado tardaba mas de un minuto en acomodarse
+void actualizarBateriaMostrada() {
+  if (bateriaMostrada == 0 || millis() < CARGA_ESPERA_INICIO_MS ||
+      fabsf(bateria - bateriaMostrada) > SALTO_BATERIA_MOSTRADA)
+    bateriaMostrada = bateria;
+  else
+    bateriaMostrada += (PERIODO_BATERIA_MS / 1000.0f / TAU_BATERIA_MOSTRADA_S) * (bateria - bateriaMostrada);
+}
+
 void guardarBloqueo(bool baja) {
   bateriaBaja = baja;
   memoria.putBool("batBaja", baja);
@@ -494,11 +683,12 @@ void cambiarCarga(uint8_t nuevo) {
   if (nuevo == estadoCarga) return;
   estadoCarga = nuevo;
   reiniciarHistorial();   // el salto que se acaba de ver no tiene que volver a contar
-  Serial.printf(">>> CARGA: %s (%.2f V)", textoCarga(nuevo), bateria);
+  bateriaMostrada = bateria;   // enchufar / desenchufar el cargador se ve enseguida
+  consola.printf(">>> CARGA: %s (%.2f V)", textoCarga(nuevo), bateria);
   if (nuevo == CARGA_CARGANDO && bateriaBaja)
-    Serial.printf(" | la mano se desbloquea al pasar %.2f V", BATERIA_CARGADA);
-  if (nuevo == CARGA_NO) Serial.print(" | cargador desenchufado");
-  Serial.println();
+    consola.printf(" | la mano se desbloquea al pasar %.2f V", BATERIA_CARGADA);
+  if (nuevo == CARGA_NO) consola.print(" | cargador desenchufado");
+  consola.println();
 }
 
 // Se llama una vez por segundo con la tension filtrada
@@ -511,7 +701,7 @@ void revisarCarga() {
   if (Serial.isPlugged() != usbAntes) {
     usbAntes = !usbAntes;
     tCambioUsb = millis();
-    Serial.printf(">>> CARGA: PC %s, la deteccion espera %d s a que se estabilice la bateria\n",
+    consola.printf(">>> CARGA: PC %s, la deteccion espera %d s a que se estabilice la bateria\n",
                   usbAntes ? "conectada" : "desconectada", CARGA_ESPERA_USB_MS / 1000);
   }
   if (tCambioUsb && millis() - tCambioUsb < CARGA_ESPERA_USB_MS) {
@@ -544,8 +734,9 @@ void revisarBateria() {
   if (ahora - tMedicion < PERIODO_BATERIA_MS) return;
   tMedicion = ahora;
 
-  float v = leerBateria();
+  float v = medianaBateria(leerBateria());
   bateria = bateria == 0 ? v : bateria + 0.2f * (v - bateria);   // filtro: ~1 s
+  actualizarBateriaMostrada();
 
   if (!bateriaMedible()) {
     tBaja = tCargada = 0;
@@ -553,7 +744,7 @@ void revisarBateria() {
     reiniciarHistorial();
     if (ahora - tAvisoSinMedicion > 10000) {
       tAvisoSinMedicion = ahora;
-      Serial.printf(">>> BATERIA: no se puede medir (A2 = %.2f V): revisar el divisor. PROTECCION DESACTIVADA\n",
+      consola.printf(">>> BATERIA: no se puede medir (A2 = %.2f V): revisar el divisor. PROTECCION DESACTIVADA\n",
                     bateria / DIVISOR_BATERIA / factorBateria);
     }
     return;
@@ -569,7 +760,7 @@ void revisarBateria() {
       if (!tBaja) tBaja = ahora;
       if (ahora - tBaja >= TIEMPO_BATERIA_MS) {
         guardarBloqueo(true);
-        Serial.printf(">>> BATERIA BAJA: %.2f V (< %.2f V). La mano va a HOME y queda bloqueada hasta cargar el guante.\n",
+        consola.printf(">>> BATERIA BAJA: %.2f V (< %.2f V). La mano va a HOME y queda bloqueada hasta cargar el guante.\n",
                       bateria, BATERIA_BAJA);
       }
     } else {
@@ -580,7 +771,7 @@ void revisarBateria() {
       if (!tCargada) tCargada = ahora;
       if (ahora - tCargada >= TIEMPO_BATERIA_MS) {
         guardarBloqueo(false);
-        Serial.printf(">>> BATERIA CARGADA: %.2f V. La mano vuelve a seguir al guante.\n", bateria);
+        consola.printf(">>> BATERIA CARGADA: %.2f V. La mano vuelve a seguir al guante.\n", bateria);
       }
     } else {
       tCargada = 0;
@@ -589,7 +780,7 @@ void revisarBateria() {
 
   if (!avisoBateria && bateria < BATERIA_AVISO && ahora > CARGA_ESPERA_INICIO_MS) {
     avisoBateria = true;
-    Serial.printf(">>> BATERIA: %.2f V, queda poca carga (bloqueo a %.2f V)\n", bateria, BATERIA_BAJA);
+    consola.printf(">>> BATERIA: %.2f V, queda poca carga (bloqueo a %.2f V)\n", bateria, BATERIA_BAJA);
   } else if (avisoBateria && bateria > BATERIA_AVISO + 0.1f) {
     avisoBateria = false;
   }
@@ -604,26 +795,41 @@ void comandoBateria(const char *args) {
     for (int k = 0; k < 10; k++) medida += leerBateria();
     medida /= 10;
     if (medida < BATERIA_SIN_MEDICION) {
-      Serial.println(">>> BATERIA: no se puede medir, no se corrige");
+      consola.println(">>> BATERIA: no se puede medir, no se corrige");
       return;
     }
     factorBateria *= real / medida;
     memoria.putFloat("factorB", factorBateria);
-    bateria = real;
-    Serial.printf(">>> BATERIA: corregida (factor %.3f) y guardada\n", factorBateria);
+    bateria = bateriaMostrada = real;
+    consola.printf(">>> BATERIA: corregida (factor %.3f) y guardada\n", factorBateria);
   }
-  Serial.printf(">>> BATERIA: %.3f V | aviso < %.2f | bloqueo < %.2f | desbloqueo > %.2f | %s | %s",
-                bateria, BATERIA_AVISO, BATERIA_BAJA, BATERIA_CARGADA,
+  consola.printf(">>> BATERIA: %.3f V (mostrada %.3f V) | aviso < %.2f | bloqueo < %.2f | desbloqueo > %.2f | %s | %s",
+                bateria, bateriaMostrada, BATERIA_AVISO, BATERIA_BAJA, BATERIA_CARGADA,
                 !bateriaMedible() ? "NO SE PUEDE MEDIR" : bateriaBaja ? "BLOQUEADA (cargar)" : "OK",
                 textoCarga(estadoCarga));
   uint32_t ahora = millis();
   if (ahora < CARGA_ESPERA_INICIO_MS)
-    Serial.println(" (todavia no mira: recien encendido)");
+    consola.println(" (todavia no mira: recien encendido)");
   else if (tCambioUsb && ahora - tCambioUsb < CARGA_ESPERA_USB_MS)
-    Serial.printf(" (todavia no mira: faltan %lu s por el USB)\n",
+    consola.printf(" (todavia no mira: faltan %lu s por el USB)\n",
                   (unsigned long)((CARGA_ESPERA_USB_MS - (ahora - tCambioUsb)) / 1000));
   else
-    Serial.printf(" (salto %+.3f V; cargando si pasa %+.2f)\n", ultimoSalto, CARGA_SALTO_V);
+    consola.printf(" (salto %+.3f V; cargando si pasa %+.2f)\n", ultimoSalto, CARGA_SALTO_V);
+}
+
+// Ejecuta un comando (del monitor serie o de la pagina web)
+void ejecutarComando(const char *linea) {
+  char cmd = tolower(linea[0]);
+  if (calPorConfirmar && (cmd == 's' || cmd == 'n')) responderCal(cmd == 's');
+  else if (calPorConfirmar) consola.println(">>> BOTON CAL: responder s = calibrar | n = cancelar");
+  else if (cmd == 'b') comandoBateria(linea + 1);
+  else consola.println(">>> Comandos: b = ver bateria | b 3.95 = corregir con lo que marca el tester");
+}
+
+// Mensajes que mando la mano -> consola (monitor serie y pagina)
+void revisarTextosMano() {
+  char texto[TEXTO_LARGO];
+  while (xQueueReceive(colaTextosMano, texto, 0) == pdTRUE) consola.printf("MANO: %s\n", texto);
 }
 
 void leerComandos() {
@@ -635,23 +841,169 @@ void leerComandos() {
       if (!largo) continue;
       linea[largo] = 0;
       largo = 0;
-      char cmd = tolower(linea[0]);
-      if (calPorConfirmar && (cmd == 's' || cmd == 'n')) responderCal(cmd == 's');
-      else if (calPorConfirmar) Serial.println(">>> BOTON CAL: responder s = calibrar | n = cancelar");
-      else if (cmd == 'b') comandoBateria(linea + 1);
-      else Serial.println(">>> Comandos: b = ver bateria | b 3.95 = corregir con lo que marca el tester");
+      ejecutarComando(linea);
     } else if (largo < sizeof(linea) - 1) {
       linea[largo++] = c;
     }
   }
 }
 
+// =====================================================
+// PAGINA WEB
+// El guante crea su propia red WiFi (punto de acceso, AP) en CANAL_ESPNOW: la
+// radio es una sola y ESP-NOW tiene que seguir en el mismo canal. Desde
+// la notebook: conectarse a AP_NOMBRE (clave AP_CLAVE) y abrir http://192.168.4.1
+// (doble clic en notebook/"Conectar al guante.bat": ademas evita que Windows
+// vuelva solo a la red de casa porque esta no tiene internet; para volver,
+// notebook/"Volver a mi red.bat").
+//   /        -> la pagina (pagina.h)
+//   /estado  -> JSON con el estado y las lineas nuevas de la consola
+//               (la pagina lo pide cada 500 ms)
+//   /cmd?c=b -> ejecuta un comando, igual que escribirlo en el monitor serie
+// El servidor se atiende en loop() mientras se espera el proximo envio, asi no
+// corta la lectura de los sensores. Al abrir la pagina (una vez) puede atrasar
+// uno o dos paquetes; la mano tolera TIMEOUT_SENAL_MS (500 ms) sin paquetes.
+// =====================================================
+WebServer servidor(80);
+PaqueteGuante ultimoPaquete = {};   // copia del ultimo paquete enviado (para la pagina)
+uint32_t ultimoTiempoLectura = 0;   // ms que tardo la ultima lectura de los sensores
+
+#define WEB_LINEAS_POR_PEDIDO 15    // lineas de consola como maximo en cada /estado
+char json[4096];
+size_t jsonLargo = 0;
+
+void jsonAgregar(const char *formato, ...) {
+  if (jsonLargo >= sizeof(json) - 1) return;
+  va_list args;
+  va_start(args, formato);
+  int n = vsnprintf(json + jsonLargo, sizeof(json) - jsonLargo, formato, args);
+  va_end(args);
+  if (n > 0) jsonLargo = jsonLargo + n < sizeof(json) - 1 ? jsonLargo + n : sizeof(json) - 1;
+}
+
+// Texto entre comillas, sin los caracteres que JSON no acepta
+void jsonTexto(const char *t) {
+  jsonAgregar("\"");
+  for (; *t; t++) {
+    unsigned char c = *t;
+    if (c == '"' || c == '\\') jsonAgregar("\\%c", c);
+    else if (c < 0x20 || c >= 0x80) jsonAgregar(" ");
+    else jsonAgregar("%c", c);
+  }
+  jsonAgregar("\"");
+}
+
+void webPagina() {
+  servidor.send_P(200, "text/html; charset=utf-8", PAGINA);
+}
+
+void webEstado() {
+  uint32_t ahora = millis();
+  bool hayMano = tEstadoMano && ahora - tEstadoMano < ESTADO_MANO_TIMEOUT_MS;
+  uint32_t ok = ackOk, fail = ackFallidos;
+  uint32_t esperaCal = ahora - tCalPorConfirmar;
+  uint32_t segCal = calPorConfirmar && esperaCal < CAL_CONFIRMAR_MS ? (CAL_CONFIRMAR_MS - esperaCal) / 1000 : 0;
+
+  // Lineas de consola que la pagina todavia no tiene (si se quedo atras o la
+  // placa se reinicio, arranca por las que quedan guardadas)
+  uint32_t desde = strtoul(servidor.arg("desde").c_str(), NULL, 10);
+  if (desde > consola.total) desde = 0;
+  if (consola.total - desde > CONSOLA_LINEAS) desde = consola.total - CONSOLA_LINEAS;
+
+  jsonLargo = 0;
+  json[0] = 0;
+  jsonAgregar("{\"t\":%lu,\"bat\":%.2f,\"batMedible\":%d,\"batBaja\":%d,\"batAviso\":%.2f,"
+              "\"batDesbloqueo\":%.2f,\"carga\":%d,\"salto\":%.3f,",
+              (unsigned long)(ahora / 1000), bateriaMostrada, bateriaMedible(), bateriaMedible() && bateriaBaja,
+              BATERIA_AVISO, BATERIA_CARGADA, estadoCarga, ultimoSalto);
+  jsonAgregar("\"mano\":%d,\"manoCal\":%d,\"patron\":%d,\"calPregunta\":%d,\"calSeg\":%lu,",
+              hayMano, hayMano && manoCalibrando, (int)manoPatron, calPorConfirmar, (unsigned long)segCal);
+  jsonAgregar("\"camara\":%d,", modoCamara);
+  jsonAgregar("\"parada\":%d,\"home\":%d,\"seq\":%lu,\"ack\":%.1f,"
+              "\"lectura\":%lu,\"periodo\":%d,",
+              paradaEmergencia, homeGuante, (unsigned long)ultimoPaquete.seq,
+              ok + fail ? 100.0 * ok / (ok + fail) : 0.0, (unsigned long)ultimoTiempoLectura, PERIODO_ENVIO_MS);
+  // Comunicacion y estado de la mano (info = 1 si la mano mando su estado hace poco)
+  bool hayInfo = tInfoMano && ahora - tInfoMano < 2 * ESTADO_MANO_TIMEOUT_MS;
+  // Calibracion: calLed = estado del LED CAL del guante (0 apagado, 1 esperando a la mano,
+  // 2 calibrando, 3 terminada); paso/pasos/ind/rest/dur = lo que manda la mano
+  jsonAgregar("\"calLed\":%d,\"calPaso\":%d,\"calPasos\":%d,\"calInd\":%d,\"calRest\":%u,\"calDur\":%u,",
+              (int)ledCal, hayInfo ? calPasoMano : 0, hayInfo ? calPasosMano : 0, hayInfo ? calIndicacionMano : 0,
+              (unsigned)calRestanteMano_ds, (unsigned)calDuracionMano_ds);
+  jsonAgregar("\"hace\":%ld,\"lento\":%d,\"info\":%d,\"tension\":%.2f,\"tensEst\":%d,\"modo\":%d,"
+              "\"recib\":%lu,\"perd\":%lu,\"r\":[",
+              tEstadoMano ? (long)(ahora - tEstadoMano) : -1L, fallosSeguidos >= MANO_AUSENTE_FALLOS, hayInfo,
+              manoTension_mV / 1000.0, manoEstadoTension, manoModo,
+              (unsigned long)manoRecibidos, (unsigned long)manoPerdidos);
+  for (int i = 0; i < CANT_FLEX; i++)
+    jsonAgregar("%s%lu", i ? "," : "", (unsigned long)ultimoPaquete.resistencia[i]);
+  jsonAgregar("],\"pot\":[");
+  for (int i = 0; i < CANT_POT; i++) jsonAgregar("%s%d", i ? "," : "", ultimoPaquete.pot[i]);
+  jsonAgregar("],\"lineas\":[");
+  uint32_t hasta = desde;
+  while (hasta < consola.total && hasta - desde < WEB_LINEAS_POR_PEDIDO &&
+         jsonLargo < sizeof(json) - 2 * CONSOLA_LARGO - 32) {
+    if (hasta > desde) jsonAgregar(",");
+    jsonTexto(consola.linea(hasta));
+    hasta++;
+  }
+  jsonAgregar("],\"hasta\":%lu}", (unsigned long)hasta);
+
+  servidor.sendHeader("Cache-Control", "no-store");
+  servidor.send_P(200, "application/json", json, jsonLargo);
+}
+
+void webComando() {
+  char linea[32];
+  strlcpy(linea, servidor.arg("c").c_str(), sizeof(linea));
+  if (linea[0]) {
+    consola.printf("[pagina] %s\n", linea);
+    ejecutarComando(linea);
+  }
+  servidor.sendHeader("Cache-Control", "no-store");
+  servidor.send(200, "text/plain", "ok");
+}
+
+// Botones de la pagina: hacen lo mismo que los del guante
+//   /boton?b=parada -> activa / libera la parada de la pagina
+//   /boton?b=home   -> igual que un toque del boton HOME
+//   /boton?b=cal    -> igual que un toque del boton CAL (pregunta s/n)
+//   /boton?b=guante | camara -> elige el modo (ver MODO CAMARA)
+void webBoton() {
+  String b = servidor.arg("b");
+  if (b == "parada") {
+    fijarParada(!paradaEmergencia, "PAGINA (PARADA)");
+  } else if (b == "home") {
+    alternarHome("PAGINA (HOME)");
+  } else if (b == "cal") {
+    pedirCalibracion("PAGINA (CAL)");
+  } else if (b == "guante" || b == "camara") {
+    fijarModoCamara(b == "camara");
+  }
+  servidor.sendHeader("Cache-Control", "no-store");
+  servidor.send(200, "text/plain", "ok");
+}
+
+void iniciarWeb() {
+  servidor.on("/", webPagina);
+  servidor.on("/estado", webEstado);
+  servidor.on("/cmd", webComando);
+  servidor.on("/boton", webBoton);
+  servidor.onNotFound([]() {   // cualquier otra direccion lleva a la pagina
+    servidor.sendHeader("Location", "/");
+    servidor.send(302, "text/plain", "");
+  });
+  servidor.begin();
+  consola.printf("Pagina web: red WiFi \"%s\" (clave %s) -> http://%s\n",
+                 AP_NOMBRE, AP_CLAVE, WiFi.softAPIP().toString().c_str());
+}
+
 void imprimirEncabezado() {
-  Serial.print("ENVIADO     tiempo     seq |");
-  for (int i = 0; i < CANT_FLEX; i++) Serial.printf("    R%d", i + 1);
-  Serial.print(" (ohm) |");
-  for (int i = 0; i < CANT_POT; i++) Serial.printf(" %5s", NOMBRE_POT[i]);
-  Serial.println(" | lect.  ACK ok | bateria");
+  consola.print("ENVIADO     tiempo     seq |");
+  for (int i = 0; i < CANT_FLEX; i++) consola.printf("    R%d", i + 1);
+  consola.print(" (ohm) |");
+  for (int i = 0; i < CANT_POT; i++) consola.printf(" %5s", NOMBRE_POT[i]);
+  consola.println(" | lect.  ACK ok | bateria");
 }
 
 void setup() {
@@ -662,12 +1014,12 @@ void setup() {
   Serial.setTxTimeoutMs(1);
   delay(1500);
 
-  Serial.println("\n=== GUANTE: 8 FLEX + 10 POTENCIOMETROS -> ESP-NOW (ESP32-C3) ===");
+  consola.println("\n=== GUANTE: 8 FLEX + 10 POTENCIOMETROS -> ESP-NOW (ESP32-C3) ===");
 
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);                     // I2C rapido: 21 lecturas por envio
   if (!ads.begin(0x48)) {
-    Serial.println("ERROR: ADS1115 no encontrado.");
+    consola.println("ERROR: ADS1115 no encontrado.");
     while (true) delay(1000);
   }
   ads.setGain(GAIN_ONE);                     // +-4.096 V
@@ -678,15 +1030,16 @@ void setup() {
   pinMode(MUX_S2, OUTPUT);
   pinMode(MUX_S3, OUTPUT);
 
-  // Botones y LEDs. La parada vale como este el boton al encender (con
-  // retencion); HOME y CAL solo reaccionan a un toque nuevo.
+  // Botones y LEDs. Si el boton de parada esta apretado al encender, arranca con
+  // la parada activa; despues cada toque la cambia. HOME y CAL solo reaccionan a
+  // un toque nuevo.
   pinMode(PIN_LED_PARADA, OUTPUT);
   pinMode(PIN_LED_HOME, OUTPUT);
   pinMode(PIN_LED_CAL, OUTPUT);
   iniciarBoton(botonParada);
   iniciarBoton(botonHome);
   iniciarBoton(botonCal);
-  if (botonParada.estable) activarParada(true);
+  if (botonParada.estable) fijarParada(true, "BOTON PARADA");
   actualizarLeds();
 
   // Bateria: el bloqueo se recuerda aunque se apague el guante
@@ -695,23 +1048,31 @@ void setup() {
   bateriaBaja = memoria.getBool("batBaja", false);
   for (int k = 0; k < 10; k++) bateria += leerBateria();
   bateria /= 10;
+  bateriaMostrada = bateria;
   if (bateriaMedible())
-    Serial.printf("Bateria: %.2f V (bloqueo < %.2f V, desbloqueo > %.2f V)%s\n", bateria, BATERIA_BAJA,
+    consola.printf("Bateria: %.2f V (bloqueo < %.2f V, desbloqueo > %.2f V)%s\n", bateria, BATERIA_BAJA,
                   BATERIA_CARGADA, bateriaBaja ? " | BLOQUEADA: cargar el guante" : "");
   else
-    Serial.printf("ATENCION: no se puede medir la bateria (A2 = %.2f V): PROTECCION DESACTIVADA\n",
+    consola.printf("ATENCION: no se puede medir la bateria (A2 = %.2f V): PROTECCION DESACTIVADA\n",
                   bateria / DIVISOR_BATERIA / factorBateria);
 
-  WiFi.mode(WIFI_STA);
+  // WiFi en modo AP + STA: STA es el que usa ESP-NOW (igual que antes) y AP es
+  // la red propia del guante para la pagina web. Los dos en CANAL_ESPNOW
+  // (la radio es una sola: si el canal no coincide, ESP-NOW deja de llegar)
+  WiFi.mode(WIFI_AP_STA);
+  if (!WiFi.softAP(AP_NOMBRE, AP_CLAVE, CANAL_ESPNOW, 0, AP_MAX_CLIENTES))
+    consola.println("ERROR: no se pudo crear la red WiFi de la pagina (la clave tiene que tener 8 caracteres o mas)");
   WiFi.disconnect();
   esp_wifi_set_channel(CANAL_ESPNOW, WIFI_SECOND_CHAN_NONE);
-  WiFi.setTxPower(POTENCIA_TX);
+  WiFi.setTxPower(POTENCIA_TX);   // despues de crear la red, para que quede en 8.5 dBm
+  WiFi.setSleep(false);           // sin ahorro de energia del WiFi: no agrega retardo a ESP-NOW
 
   if (esp_now_init() != ESP_OK) {
-    Serial.println("ERROR: esp_now_init");
+    consola.println("ERROR: esp_now_init");
     while (true) delay(1000);
   }
   esp_now_register_send_cb(onEnviado);
+  colaTextosMano = xQueueCreate(TEXTOS_MANO_EN_COLA, TEXTO_LARGO);
   esp_now_register_recv_cb(onRecibido);   // la mano avisa si esta calibrando
 
   esp_now_peer_info_t peer = {};
@@ -719,13 +1080,14 @@ void setup() {
   peer.channel = CANAL_ESPNOW;
   peer.encrypt = false;
   if (esp_now_add_peer(&peer) != ESP_OK) {
-    Serial.println("ERROR: esp_now_add_peer");
+    consola.println("ERROR: esp_now_add_peer");
     while (true) delay(1000);
   }
 
-  Serial.printf("Mi MAC: %s  Canal: %d  Envio cada %d ms\n",
+  consola.printf("Mi MAC: %s  Canal: %d  Envio cada %d ms\n",
                 WiFi.macAddress().c_str(), CANAL_ESPNOW, PERIODO_ENVIO_MS);
-  Serial.printf("Historial: 1 de cada %d paquetes enviados\n\n", HISTORIAL_CADA_N);
+  iniciarWeb();
+  consola.printf("Historial: 1 de cada %d paquetes enviados\n\n", HISTORIAL_CADA_N);
   imprimirEncabezado();
 }
 
@@ -734,6 +1096,8 @@ void loop() {
   static PaqueteGuante p = {};
 
   leerComandos();
+  revisarTextosMano();       // mensajes de la mano -> consola
+  servidor.handleClient();   // pagina web (entre envio y envio)
   revisarBotones();
   actualizarLeds();
   if ((int32_t)(millis() - proximoEnvio) < 0) return;
@@ -756,28 +1120,33 @@ void loop() {
   uint32_t tiempoLectura = millis() - inicioLectura;
 
   // Sin medicion de bateria no se bloquea la mano (el divisor podria estar suelto)
-  p.bateria_mV = bateriaMedible() ? (uint16_t)lroundf(bateria * 1000) : 0;
+  p.bateria_mV = bateriaMedible() ? (uint16_t)lroundf(bateriaMostrada * 1000) : 0;
   p.bateriaBaja = bateriaMedible() && bateriaBaja;
   p.estadoCarga = estadoCarga;
   p.paradaEmergencia = paradaEmergencia;
   p.home = homeGuante;
   p.pedidosCal = pedidosCal;
+  p.modoCamara = modoCamara;
   p.tipo = TIPO_GUANTE;
   p.seq++;
   p.t_ms = inicioLectura;
-  esp_now_send(macReceptor, (uint8_t *)&p, sizeof(p));
+  // Mano sin responder: se manda 1 de cada MANO_AUSENTE_ENVIAR_CADA_N (ver onEnviado)
+  if (fallosSeguidos < MANO_AUSENTE_FALLOS || p.seq % MANO_AUSENTE_ENVIAR_CADA_N == 0)
+    esp_now_send(macReceptor, (uint8_t *)&p, sizeof(p));
+  ultimoPaquete = p;                       // para la pagina web
+  ultimoTiempoLectura = tiempoLectura;
 
   // Mientras se espera la respuesta del boton CAL no se imprime el historial
   // (para que la pregunta no se pierda entre las lineas)
   if (p.seq % HISTORIAL_CADA_N == 0 && !calPorConfirmar) {
     if (p.seq % (HISTORIAL_CADA_N * 40) == 0) imprimirEncabezado();
     uint32_t ok = ackOk, fail = ackFallidos;
-    Serial.printf("ENVIADO  %8.2f s  #%6lu |", p.t_ms / 1000.0, (unsigned long)p.seq);
-    for (int i = 0; i < CANT_FLEX; i++) Serial.printf(" %5lu", (unsigned long)p.resistencia[i]);
-    Serial.print("       |");
-    for (int i = 0; i < CANT_POT; i++) Serial.printf(" %5d", p.pot[i]);
-    Serial.printf(" | %2lu ms  %5.1f%% | %4.2f V%s%s%s%s\n", (unsigned long)tiempoLectura,
-                  ok + fail ? 100.0 * ok / (ok + fail) : 0.0, bateria,
+    consola.printf("ENVIADO  %8.2f s  #%6lu |", p.t_ms / 1000.0, (unsigned long)p.seq);
+    for (int i = 0; i < CANT_FLEX; i++) consola.printf(" %5lu", (unsigned long)p.resistencia[i]);
+    consola.print("       |");
+    for (int i = 0; i < CANT_POT; i++) consola.printf(" %5d", p.pot[i]);
+    consola.printf(" | %2lu ms  %5.1f%% | %4.2f V%s%s%s%s\n", (unsigned long)tiempoLectura,
+                  ok + fail ? 100.0 * ok / (ok + fail) : 0.0, bateriaMostrada,
                   p.bateriaBaja ? " BAJA" : "",
                   estadoCarga == CARGA_CARGANDO ? " cargando" : estadoCarga == CARGA_LLENA ? " llena" : "",
                   paradaEmergencia ? " | PARADA" : "", homeGuante ? " | HOME" : "");
