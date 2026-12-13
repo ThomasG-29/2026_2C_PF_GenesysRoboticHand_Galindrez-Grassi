@@ -116,7 +116,7 @@ flowchart LR
     end
 ```
  
-> [!IMPORTANT]
+> [!IMPORTANTE]
 > **Por seguridad, el guante tiene botones propios:**
 > - **Parada de emergencia:** detiene el robot al instante.
 > - **Home:** vuelve la mano a la posición inicial.
@@ -160,7 +160,7 @@ flowchart LR
 </tr>
 </table>
  
-> [!NOTE]
+> [!NOTA]
 > Todos los ítems comprometidos en la propuesta final se cumplieron.
  
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
@@ -380,7 +380,7 @@ flowchart LR
 4. **Cargar el firmware de la mano:** conectar el ESP32 por USB y subir el proyecto `5. Mano - ESP32(Receptor)` (entorno `mano_esp32`).
 5. **Validar funcionamiento:** cargar el guante si el indicador está bajo, apoyar la mano robótica sobre una superficie estable y enchufar su fuente (la mano va a HOME y espera al guante). Encender el guante con la mano estirada, los dedos juntos y la muñeca derecha, calibrar si es un usuario nuevo y verificar que la mano copia los movimientos.
  
-> [!NOTE]
+> [!NOTA]
 > El archivo `paquete.h` tiene que ser idéntico en los dos proyectos. Si se modifica en uno, hay que copiarlo al otro y volver a cargar ambos.
  
 ### Uso
@@ -401,7 +401,7 @@ flowchart LR
 - **Apagado:** apretar HOME y esperar a que la mano quede abierta, apagar el guante y desenchufar la fuente de la mano.
 - **Control por cámara (opcional):** conectar dos cámaras a la PC ubicadas a 90° entre sí, ejecutar el programa de PC y comprobar que ambas tengan imagen y estén sincronizadas. Luego elegir el modo "Remoto cámaras" en la interfaz web, desde donde se puede calibrar (4 poses), ir a HOME, activar la parada, pausar, iniciar y salir del modo.
  
-> [!WARNING]
+> [!CUIDADO]
 > - No acercar los dedos a las articulaciones de la mano robótica mientras está encendida.
 > - No forzar a mano los dedos ni la muñeca del robot: los servos y los tendones pueden dañarse.
 > - No sostener objetos de más de 2 kg, ni objetos calientes o cortantes.
@@ -520,7 +520,7 @@ El desvío se debe principalmente a que se priorizó recibir los materiales a ti
  
 Como orden de magnitud, el costo del prototipo sumando la ingeniería (707 h × USD 12/h ≈ USD 8.500) y un 10 % de fabricación y reimpresiones es de **≈ USD 10.100** (tipo de cambio: ARS 1.500 = USD 1).
  
-> [!NOTE]
+> [!NOTA]
 > El detalle con precios, proveedores y plazos de entrega está en [`Documentación/Lista de materiales.xlsx`](Documentación/Lista%20de%20materiales.xlsx).
  
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
@@ -561,7 +561,7 @@ El proyecto se organizó en un diagrama de Gantt de **52 tareas y subtareas**, c
  
 El mayor desvío estuvo en el diseño mecánico: la definición del mecanismo debía cerrar el 04/10 y siguió hasta diciembre por el problema de acople entre falanges y el rediseño de F3 y de la F4 del pulgar. Parte de la diferencia también corresponde a funciones agregadas fuera del alcance (abducción, calibración guiada, protecciones, grips y control por cámara).
  
-> [!NOTE]
+> [!NOTA]
 > El diagrama completo está en [`Documentación/Diagrama_Gantt-Mano_humanoide_robotica.xlsx`](Documentación/Diagrama_Gantt-Mano_humanoide_robotica.xlsx).
  
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
