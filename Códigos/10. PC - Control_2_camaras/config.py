@@ -28,6 +28,9 @@ CAMARAS = [
     ("A ZV-1",  "USB3 Video",   1280, 720, True),
     ("B GoPro", "GoPro Webcam", 1280, 720, True),
 ]
+# Camaras virtuales que por DirectShow llegan en negro: se abren con Media Foundation.
+# Va una parte de su nombre de Windows. Necesita cv2_enumerate_cameras (lo pone el instalador).
+CAMARAS_MSMF = ["Camo"]
 
 # ---------------- fusion de las dos vistas ----------------
 # Cada medida se promedia entre las camaras que ven la mano, con un peso segun cuanto
@@ -64,34 +67,42 @@ ABDUCCION_CIERRE_HASTA = 0.7
 # Si un motor se mueve al reves, intercambiar los dos angulos.
 # medida None = el motor queda fijo en el primer angulo (muneca por ahora).
 # Los angulos tienen que estar dentro de los LIMITES (abajo); el firmware igual recorta.
+# Rangos IGUALES a los del modo guante (SERVOS[] de "5. Mano - ESP32(Receptor)", 2026-12-13):
+#   estirado de F1 y F3 = 5 (ESTIRADO_DEDOS: en 0 algunos servos se movian solos);
+#   pulgar F4 25-95 (en 15 chocaba con la palma); pulgar F3 30-115;
+#   abducciones (F4): dedos juntos = 90 y separados = 150, en indice y menique; limites
+#   mecanicos de la planilla: if4 0-150, mnf4 50-150 (HOME 90).
+# El firmware recorta igual a esos rangos (SERVOS[] y, para F4, LIMITES_F4_CAMARA).
 CANALES = [
-    ("if3",  "indice_mcp",      0,  90),
-    ("if1",  "indice_pipdip",   0, 160),
-    ("if4",  "indice_abd",      0,  40),   # maximo del robot sin medir: 40 por las dudas
+    ("if3",  "indice_mcp",      5,  90),
+    ("if1",  "indice_pipdip",   5, 160),
+    # Indice: en el robot la abduccion es hacia 150 (probado con la camara el 2026-12-13: con
+    # 90 -> 0 el robot hacia aduccion). El menique tambien abre hacia 150.
+    ("if4",  "indice_abd",     90, 150),   # juntos 90 -> separado 150
     ("pf3",  "pulgar_mcp",     30, 115),
-    ("pf1",  "pulgar_ip",       0, 140),
+    ("pf1",  "pulgar_ip",       5, 140),
     # PF4 sigue cuanto se mete el pulgar delante de la palma (de al lado del indice hasta
     # debajo del menique). Con "pulgar_apertura" el robot iba al reves al oponer.
-    ("pf4",  "pulgar_adentro", 15, 95),
-    ("mf3",  "medio_mcp",       0,  90),
-    ("mf1",  "medio_pipdip",    0, 140),
-    ("af3",  "anular_mcp",      0,  85),
-    ("af1",  "anular_pipdip",   0, 130),
-    ("mnf3", "menique_mcp",     0,  90),
-    ("mnf1", "menique_pipdip",  0, 130),
-    ("mnf4", "menique_abd",     0,  40),   # maximo del robot sin medir: 40 por las dudas
+    ("pf4",  "pulgar_adentro", 25, 95),
+    ("mf3",  "medio_mcp",       5,  90),
+    ("mf1",  "medio_pipdip",    5, 140),
+    ("af3",  "anular_mcp",      5,  85),
+    ("af1",  "anular_pipdip",   5, 130),
+    ("mnf3", "menique_mcp",     5,  90),
+    ("mnf1", "menique_pipdip",  5, 130),
+    ("mnf4", "menique_abd",    90, 150),   # juntos 90 -> separado 150
     ("mcb",  None,             90,  90),   # muneca: va aparte (teclas M y W, ver MUNECA abajo)
     ("mcf",  None,             90,  90),
 ]
 
-# Limites de cada articulacion en grados de comando (los de "8. Mano - ESP32
-# Prueba_15_servos", medidos el 2026-12-02) y HOME. PF4 baja hasta 15 (su HOME).
+# Limites de cada articulacion en grados de comando y HOME: (minimo, maximo, HOME).
+# Los mismos que el modo guante, salvo F4 (limites de la planilla, ver arriba).
 LIMITES = {
-    "if3": (0, 90, 0),    "if1": (0, 160, 0),   "if4": (0, 120, 0),
-    "pf3": (30, 115, 30), "pf1": (0, 140, 0),   "pf4": (15, 95, 15),
-    "mf3": (0, 90, 0),    "mf1": (0, 140, 0),
-    "af3": (0, 85, 0),    "af1": (0, 130, 0),
-    "mnf3": (0, 90, 0),   "mnf1": (0, 130, 0),  "mnf4": (0, 120, 0),
+    "if3": (5, 90, 5),    "if1": (5, 160, 5),   "if4": (0, 150, 90),
+    "pf3": (30, 115, 30), "pf1": (5, 140, 5),   "pf4": (25, 95, 25),
+    "mf3": (5, 90, 5),    "mf1": (5, 140, 5),
+    "af3": (5, 85, 5),    "af1": (5, 130, 5),
+    "mnf3": (5, 90, 5),   "mnf1": (5, 130, 5),  "mnf4": (50, 150, 90),
     # Muneca: limite de CADA servo del diferencial. Sin medir en la mano nueva: quedan
     # los del receptor (LIMITE_MUNECA_MIN/MAX = 70 y 120). Iguales en el firmware.
     "mcb": (70, 120, 90), "mcf": (70, 120, 90),

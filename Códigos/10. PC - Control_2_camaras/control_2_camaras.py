@@ -13,6 +13,7 @@ Uso (desde esta carpeta, con el entorno de Python de instalar.ps1):
     python control_2_camaras.py --cam-b "Iriun"    # otra camara B (nombre o numero)
     python control_2_camaras.py --cam-b "User Facing" --nombre-b "B Notebook"   # ZV-1 + notebook
     python control_2_camaras.py --una-camara --cam-a "User Facing" --nombre-a "Notebook"   # una sola camara
+    python control_2_camaras.py --elegir           # elegir la(s) camara(s) de una lista al arrancar
     python control_2_camaras.py --sin-serial       # solo las camaras, sin la mano
 
 Teclas (con la ventana activa):
@@ -36,6 +37,7 @@ import time
 
 os.environ.setdefault("GLOG_minloglevel", "2")       # menos mensajes de MediaPipe en la consola
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")   # Media Foundation abre mas rapido
 
 import cv2
 import numpy as np
@@ -218,6 +220,35 @@ def listar_camaras():
         return None
 
 
+def elegir_camaras(nombres):
+    """--elegir: muestra las camaras conectadas y pregunta en la consola cual usar.
+    Devuelve (numero de la camara A, numero de la B o None para usar una sola)."""
+    if not nombres:
+        sys.exit("No se encontro ninguna camara para elegir (revisar que esten enchufadas).")
+    print("\nCamaras conectadas:")
+    for i, n in enumerate(nombres):
+        print(f"  {i + 1} = {n}")
+
+    def pedir(texto, vacio_ok=False):
+        while True:
+            r = input(texto).strip()
+            if vacio_ok and r == "":
+                return None
+            if r.isdigit() and 1 <= int(r) <= len(nombres):
+                return int(r) - 1
+            print(f"  Escribir un numero de 1 a {len(nombres)}" + (" (o solo Enter)" if vacio_ok else ""))
+
+    a = pedir("Camara principal (A, de frente a la palma): ")
+    b = None
+    if len(nombres) > 1:
+        b = pedir("Segunda camara (B, de costado), o solo Enter para usar una sola: ", vacio_ok=True)
+        if b == a:
+            print("  Es la misma que la principal: se usa una sola camara.")
+            b = None
+    print()
+    return a, b
+
+
 def buscar_camara(fuente, nombres):
     """Numero de OpenCV de una camara dada por numero o por (parte de) su nombre."""
     if isinstance(fuente, int) or str(fuente).isdigit():
@@ -228,10 +259,30 @@ def buscar_camara(fuente, nombres):
     return None
 
 
+def indice_msmf(nombre_windows):
+    """Las camaras de config.CAMARAS_MSMF (Camo) llegan en negro por DirectShow: se abren
+    con Media Foundation. Devuelve su numero ahi, o None para seguir con DirectShow."""
+    patron = next((p for p in getattr(config, "CAMARAS_MSMF", [])
+                   if nombre_windows and p.lower() in nombre_windows.lower()), None)
+    if patron is None:
+        return None
+    try:
+        from cv2_enumerate_cameras import enumerate_cameras
+    except ImportError:
+        print(f"Falta cv2_enumerate_cameras (correr el instalador): {nombre_windows} va por DirectShow "
+              "y puede verse negra.")
+        return None
+    for info in enumerate_cameras(cv2.CAP_MSMF):
+        if patron.lower() in info.name.lower():
+            return info.index % 100              # sin el 1400 de MSMF, si la libreria lo suma
+    print(f"{nombre_windows} no aparece en Media Foundation: va por DirectShow.")
+    return None
+
+
 class Camara:
     """Lee una camara y corre MediaPipe en su propio hilo. leer() da lo ultimo."""
 
-    def __init__(self, nombre, indice, ancho, alto, espejo, fps):
+    def __init__(self, nombre, indice, ancho, alto, espejo, fps, backend=cv2.CAP_DSHOW):
         self.nombre, self.indice, self.espejo = nombre, indice, espejo
         self.cuadro, self.res, self.t, self.seq, self.fps = None, None, 0.0, 0, 0.0
         self.error = ""
@@ -242,7 +293,7 @@ class Camara:
             self.error = "no esta conectada"
             print(f"Camara {nombre}: no se encontro (ver la lista de camaras de arriba).")
             return
-        self.cap = cv2.VideoCapture(indice, cv2.CAP_DSHOW)
+        self.cap = cv2.VideoCapture(indice, backend)
         ok = self.cap.isOpened()
         if ok:
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, ancho)
@@ -257,7 +308,8 @@ class Camara:
             self.cap.release()
             return
         w, h = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        print(f"Camara {nombre} ({indice}): {w}x{h} a {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps")
+        via = " por Media Foundation" if backend == cv2.CAP_MSMF else ""
+        print(f"Camara {nombre} ({indice}{via}): {w}x{h} a {self.cap.get(cv2.CAP_PROP_FPS):.0f} fps")
         self.detector, self._detectar = crear_detector()
         self._hilo = threading.Thread(target=self._bucle, daemon=True)
         self._hilo.start()
@@ -403,6 +455,7 @@ def main():
     ap.add_argument("--nombre-a", default=None, help='nombre en pantalla de la camara A (ej. "Notebook")')
     ap.add_argument("--nombre-b", default=None, help='nombre en pantalla de la camara B (ej. "B Notebook")')
     ap.add_argument("--una-camara", action="store_true", help="usar solo la camara A (con --cam-a se elige cual)")
+    ap.add_argument("--elegir", action="store_true", help="elegir la(s) camara(s) de una lista al arrancar")
     ap.add_argument("--puerto", default=config.PUERTO)
     ap.add_argument("--sin-serial", action="store_true", help="no abrir el puerto (solo ver la deteccion)")
     ap.add_argument("--segundos", type=float, default=0, help=argparse.SUPPRESS)   # prueba automatica
@@ -419,13 +472,25 @@ def main():
     nombres = listar_camaras()
     if nombres is not None:
         print("Camaras encontradas: " + ", ".join(f"{i} = {n}" for i, n in enumerate(nombres)))
+    if args.elegir:
+        a, b = elegir_camaras(nombres)
+        args.cam_a, args.nombre_a = a, f"A {nombres[a]}"
+        if b is None:
+            args.una_camara = True
+        else:
+            args.cam_b, args.nombre_b = b, f"B {nombres[b]}"
     camaras = []
     for k, ((nombre, fuente, ancho, alto, espejo), otro) in enumerate(zip(config.CAMARAS, (args.cam_a, args.cam_b))):
         if k == 1 and args.una_camara:
             break                                # --una-camara: solo la A
         nombre = (args.nombre_a, args.nombre_b)[k] or nombre
         indice = buscar_camara(otro if otro is not None else fuente, nombres)
-        camaras.append(Camara(nombre, indice, ancho, alto, espejo, config.FPS))
+        nombre_win = nombres[indice] if nombres and indice is not None and indice < len(nombres) else ""
+        i_msmf = indice_msmf(nombre_win)
+        if i_msmf is None:
+            camaras.append(Camara(nombre, indice, ancho, alto, espejo, config.FPS))
+        else:
+            camaras.append(Camara(nombre, i_msmf, ancho, alto, espejo, config.FPS, cv2.CAP_MSMF))
     if not any(c.ok for c in camaras):
         sys.exit("No abre ninguna camara. Revisar los indices en config.py (o --cam-a / --cam-b).")
     if not all(c.ok for c in camaras):

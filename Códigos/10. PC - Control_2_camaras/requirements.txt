@@ -3,3 +3,4 @@ opencv-python==5.1.0.95
 pyserial==3.5
 numpy==2.5.5
 pygrabber==0.2
+cv2_enumerate_cameras==1.4.0

@@ -368,6 +368,9 @@ void onEnviado(const uint8_t *mac, esp_now_send_status_t estado) {
   }
 }
 
+// Modo que informa la mano (-1 = sin dato nuevo): se adopta en seguirModoDeLaMano()
+volatile int8_t manoModoCamara = -1;
+
 // Paquete de vuelta de la mano: si esta calibrando (para el LED de calibracion)
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
 void onRecibido(const esp_now_recv_info_t *info, const uint8_t *datos, int largo) {
@@ -388,6 +391,7 @@ void onRecibido(const uint8_t *mac, const uint8_t *datos, int largo) {
     calIndicacionMano = e.calIndicacion;
     calRestanteMano_ds = e.calRestante_ds;
     calDuracionMano_ds = e.calDuracion_ds;
+    manoModoCamara = e.modoCamara;
     tInfoMano = millis();
     return;
   }
@@ -447,8 +451,14 @@ void fijarParada(bool activa, const char *quien) {
 // guante y sigue a la camara (programa de la PC conectado por USB a la mano,
 // ver MODO CAMARA en el receptor). El guante sigue mandando paquetes (con modoCamara = 1) para que la
 // PARADA y HOME sigan llegando a la mano y la pagina siga viendo su estado.
-// No se guarda: al reiniciar el guante vuelve al modo guante.
+// No se guarda: al reiniciar el guante arranca en modo guante, pero si la mano estaba en modo
+// camara el guante lo adopta (ver seguirModoDeLaMano).
+// El modo tambien se puede elegir en la mano (comandos cam / guante de su monitor serie): la mano
+// lo informa en PaqueteManoEstado y el guante lo adopta, asi la pagina muestra el modo real.
 bool modoCamara = false;
+uint32_t tModoPagina = 0;            // cuando se cambio el modo desde la pagina
+#define ESPERA_MODO_MANO_MS 2000     // despues de cambiarlo aca, la mano tarda en enterarse: lo que
+                                     // informe durante este tiempo puede ser el modo viejo
 
 void fijarModoCamara(bool camara) {
   if (camara == modoCamara) return;
@@ -457,8 +467,21 @@ void fijarModoCamara(bool camara) {
     return;
   }
   modoCamara = camara;
+  tModoPagina = millis();
+  manoModoCamara = -1;   // solo cuenta lo que la mano informe desde ahora
   consola.println(camara ? ">>> MODO CAMARA: la mano deja de seguir al guante y sigue a la camara de la PC"
                          : ">>> MODO GUANTE: la mano vuelve a seguir al guante");
+}
+
+// Se llama desde loop(): si la mano informa otro modo (elegido en su monitor), se adopta
+void seguirModoDeLaMano() {
+  int8_t m = manoModoCamara;
+  if (m < 0 || (bool)m == modoCamara) return;
+  if (tModoPagina && millis() - tModoPagina < ESPERA_MODO_MANO_MS) return;
+  modoCamara = m;
+  calPorConfirmar = false;   // en modo camara no se calibra
+  consola.println(modoCamara ? ">>> MODO CAMARA (elegido en la mano): la mano sigue a la camara de la PC"
+                             : ">>> MODO GUANTE (elegido en la mano): la mano vuelve a seguir al guante");
 }
 
 // Home (sin retencion): cada toque cambia de estado. Con la parada activa no
@@ -1100,6 +1123,7 @@ void loop() {
   servidor.handleClient();   // pagina web (entre envio y envio)
   revisarBotones();
   actualizarLeds();
+  seguirModoDeLaMano();      // modo elegido en el monitor de la mano (cam / guante)
   if ((int32_t)(millis() - proximoEnvio) < 0) return;
   proximoEnvio += PERIODO_ENVIO_MS;
   // Si el loop se atraso, se resincroniza en vez de mandar una rafaga de paquetes

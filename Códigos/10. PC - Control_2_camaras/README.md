@@ -53,10 +53,12 @@ entrega el driver de la GoPro se descartan.
 ## Sin VS Code (doble clic)
 
 - **`Instalar (una sola vez).bat`**: instala Python 3.13 si falta y corre `instalar.ps1`.
-- **`Abrir control por camara.bat`**: menú con las 4 formas de usarlo (mano con las dos
+- **`Abrir control por camara.bat`**: menú con las 5 formas de usarlo (mano con las dos
   cámaras / solo ver las cámaras / mano con la ZV-1 + la cámara de la notebook, que
   reemplaza a la GoPro con `--cam-b "User Facing" --nombre-b "B Notebook"` / mano con una
-  sola cámara, la de la notebook, con `--una-camara --cam-a "User Facing"`). Para tenerlo
+  sola cámara, la de la notebook, con `--una-camara --cam-a "User Facing"` / mano eligiendo
+  las cámaras de una lista al arrancar, con `--elegir`: sirve para cualquier cámara
+  conectada sin configurar nada). Para tenerlo
   en el escritorio: clic derecho → Enviar a → Escritorio (crear acceso directo).
 
 ## Usarlo en otra PC

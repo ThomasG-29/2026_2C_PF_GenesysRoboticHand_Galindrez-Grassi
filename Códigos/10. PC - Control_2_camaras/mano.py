@@ -95,7 +95,15 @@ def cargar_rangos():
             guardados = json.load(f)
         for k, v in guardados.items():
             if k in rangos and len(v) == 2:
-                rangos[k] = (float(v[0]), float(v[1]))
+                v0, v1 = float(v[0]), float(v[1])
+                if v1 <= v0:
+                    # Todas las medidas crecen al cerrar / separar: un rango al reves es una
+                    # calibracion mal hecha y moveria el robot al reves (2026-12-13: las
+                    # abducciones habian quedado asi). Se usa el rango por defecto.
+                    print(f"calibracion.json: {k} esta al reves ({v0:.1f} -> {v1:.1f}), "
+                          f"se usa el rango por defecto. Repetir la calibracion (tecla C).")
+                    continue
+                rangos[k] = (v0, v1)
         return rangos, True
     except (OSError, ValueError):
         return rangos, False
@@ -130,8 +138,12 @@ def aplicar_calibracion(rangos, valores_fase):
                 extremos[k][extremo] = valores[k]
     avisos = []
     for k, (v0, v1) in extremos.items():
-        if abs(v1 - v0) >= RANGO_MINIMO:
+        if v1 - v0 >= RANGO_MINIMO:
             nuevos[k] = (v0, v1)
+        elif v1 < v0:
+            # Todas las medidas crecen de la fase "0" a la "1" (dedos juntos -> separados, estirado
+            # -> cerrado). Al reves = postura mal hecha o mal vista: aceptarlo invertiria el robot.
+            avisos.append(f"{k}: dio al reves ({v0:.1f} -> {v1:.1f}), queda el rango anterior: repetir la postura")
         else:
             avisos.append(f"{k}: cambio solo {abs(v1 - v0):.1f} grados, queda el rango anterior")
     return nuevos, avisos

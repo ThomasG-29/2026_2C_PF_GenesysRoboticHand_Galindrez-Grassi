@@ -127,7 +127,7 @@ button.si{background:linear-gradient(180deg,var(--r),var(--r2));border-color:var
 <div class="grid">
 <div class="card"><h2>Tensión de los servos</h2><div class="big" id="tens">–</div><div class="bar"><i id="tensBar"></i></div>
 <span id="tensEst" class="pill">–</span>
-<div class="sub">Aviso &lt; 4.6 V · HOME &lt; 4.3 V · servos apagados &lt; 3.9 V</div></div>
+<div class="sub">Aviso &lt; 4.6 V · HOME &lt; 4.1 V · servos apagados &lt; 3.9 V</div></div>
 <div class="card soloGuante"><h2>Comunicación con la mano</h2>
 <div class="row"><span>Envíos con ACK</span><span id="ack"></span></div>
 <div class="row"><span>Perdidos en la mano</span><span id="perd"></span></div>

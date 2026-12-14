@@ -65,6 +65,9 @@
 //   x      : quitar la compensacion de muneca (cada flex por separado). OJO: X MAYUSCULA sola es
 //            otra cosa: servos sueltos en modo camara (la manda la tecla X del programa de la PC)
 //   vc 200 : modo camara: velocidad maxima siguiendo a la camara (grados/s, 20 a 600)
+//   cam    : pasar a MODO CAMARA INDEPENDIENTE del guante: no se hace caso a su PARADA, su HOME ni a
+//            los botones de modo de la pagina (anda con el guante apagado). La pagina se actualiza sola
+//   guante : volver al MODO GUANTE (la PARADA y el HOME del guante vuelven a valer)
 //   q1, q2 : acople pulgar -> muneca: q1 con el pulgar junto, q2 con el pulgar abierto al maximo (muneca
 //            quieta y derecha). Resta lo que abrir el pulgar le cambia a los flex 6, 7 y 8. q0 la quita
 //   u      : ver el acople muneca -> abducciones (se mide solo con m / mp); u0 lo quita
@@ -117,7 +120,8 @@
 //   - le devuelve al guante sus mensajes (todo menos el historial RECIBIDO y
 //     las lineas del modo ajuste) para verlos en la consola de la pagina
 //
-// MODO CAMARA (boton CAMARA de la pagina; ver MODO CAMARA mas abajo): es el programa
+// MODO CAMARA (boton CAMARA de la pagina o comando cam en este monitor; guante para volver;
+// ver MODO CAMARA mas abajo): es el programa
 // "9. Mano - ESP32 Control_camara" metido aca. La mano deja de seguir a los sensores del
 // guante y sigue a la PC ("10. PC - Control_2_camaras"), que manda por el USB de este ESP32
 // una linea por cuadro: "C a0 a1 ... a14" (15 angulos, en el orden de las salidas del PCA).
@@ -433,10 +437,16 @@ float aplicarHisteresis(float anterior, float medido, float banda) {
 // digitales y alrededor de 4.0-4.5 V su microcontrolador se puede reiniciar
 // y el servo salta a cualquier lado. El ESP32 tambien se alimenta de esta
 // fuente (VIN -> regulador 3.3 V, que necesita ~4.3 V en VIN).
+// PROTECCION_TENSION false: la tension se sigue midiendo y mostrando (pagina, comando v, aviso de
+// tension baja), pero con tension critica o de corte la mano NO va a HOME ni apaga los servos.
+// 2026-12-13: desactivada un rato para pruebas y vuelta a activar (pedido de la usuaria) con
+// TENSION_CRITICA 4.1 V (antes 4.3). Si se cambian los umbrales, cambiar tambien el texto de la
+// pagina del guante (pagina.h, "Aviso < 4.6 V · HOME < ...").
+#define PROTECCION_TENSION true
 #define PIN_TENSION        34
 #define DIVISOR_TENSION    ((30000.0f + 7500.0f) / 7500.0f)   // modulo 0-25 V: divide por 5
 #define TENSION_AVISO      4.6f   // V: aviso por el monitor (todavia sigue al guante)
-#define TENSION_CRITICA    4.3f   // V: deja de seguir al guante y va a HOME (mano abierta: suelta el objeto)
+#define TENSION_CRITICA    4.1f   // V: deja de seguir al guante y va a HOME (mano abierta: suelta el objeto)
 #define TENSION_CORTE      3.9f   // V: apaga los servos (quedan sueltos, sin fuerza) para que no salten
 #define TENSION_RECUPERADA 4.8f   // V: por encima de esto se puede rearmar con h
 #define TIEMPO_CRITICO_MS  150    // tiene que estar por debajo este tiempo seguido (los picos de
@@ -629,6 +639,9 @@ bool avisoTension = false;
 
 // Modo camara (pagina del guante): no sigue a los sensores del guante, sigue a la PC (ver MODO CAMARA)
 bool modoCamara = false;
+bool camaraIndependiente = false; // cam en el monitor de la mano: modo camara SIN depender del guante
+                                  // (se ignoran su PARADA, su HOME y los botones de modo de la pagina)
+int8_t ultimoModoGuante = -1;     // ultimo modo que mando el guante (-1 = todavia ninguno)
 bool sueltosCamara = false;       // tecla X de la PC: servos sin pulso hasta el proximo 0
 enum { CAM_HOME, CAM_ACTIVO } camEstado = CAM_HOME;
 
@@ -988,7 +1001,8 @@ void revisarTension() {
     if (tension >= TENSION_RECUPERADA) {
       divisorConectado = true;
       tBajoCritica = tBajoCorte = 0;
-      consola.printf(">>> TENSION: fuente detectada (%.2f V): PROTECCION ACTIVA\n", tension);
+      consola.printf(">>> TENSION: fuente detectada (%.2f V): %s\n", tension,
+                    PROTECCION_TENSION ? "PROTECCION ACTIVA" : "solo se mide (PROTECCION_TENSION = false)");
     } else if (ahora - tAviso > 10000) {
       tAviso = ahora;
       consola.printf(">>> TENSION: %.2f V en GPIO%d (fuente apagada o divisor desconectado): PROTECCION DESACTIVADA"
@@ -998,7 +1012,7 @@ void revisarTension() {
   }
 
   // Corte: servos sueltos (con tan poca tension pueden saltar a cualquier lado)
-  if (tension < TENSION_CORTE) {
+  if (PROTECCION_TENSION && tension < TENSION_CORTE) {
     if (!tBajoCorte) tBajoCorte = ahora;
     if (!servosApagados && ahora - tBajoCorte >= TIEMPO_CRITICO_MS) {
       apagarServos();
@@ -1013,7 +1027,7 @@ void revisarTension() {
   }
 
   // Critica: deja de seguir al guante y va a HOME (mano abierta: suelta el objeto)
-  if (tension < TENSION_CRITICA) {
+  if (PROTECCION_TENSION && tension < TENSION_CRITICA) {
     if (!tBajoCritica) tBajoCritica = ahora;
     if (!fallaTension && ahora - tBajoCritica >= TIEMPO_CRITICO_MS) {
       fallaTension = true;
@@ -1073,31 +1087,24 @@ void revisarTension() {
 #define PERIODO_ESTADO_PC_MS  1000     // linea "#E ..." para el programa de la PC
 #define MUNECA_POR_CAMARA     true     // false: la muneca queda fija en el centro (90)
 
-// Limites de cada articulacion en modo camara: los de "9. Mano - ESP32 Control_camara" (medidos
-// a mano el 2026-12-02), salvo el lado estirado, que es el mismo que con el guante: F1 y F3 desde
-// ESTIRADO_DEDOS (en 0 algunos servos se movian solos) y la apertura del pulgar desde 25 (en 15
-// chocaba con la palma). El HOME es el mismo que con el guante (anguloHome de SERVOS[]).
+// Limites de cada articulacion en modo camara: LOS MISMOS que en modo guante. prepararCamara()
+// los saca de SERVOS[] (de anguloPlano a anguloDoblado, y anguloOtroLado si tiene), asi que al
+// cambiar un rango en SERVOS[] cambia en los dos modos. Muneca: LIMITE_MUNECA_MIN/MAX en cada
+// servo, igual que con el guante. El HOME tambien es el mismo (anguloHome de SERVOS[]).
+// EXCEPCION, laterales (F4) de indice y menique: en modo camara pueden ir a los limites mecanicos
+// de la planilla "Angulos de servos por dedos.xlsx" (LIMITES_F4_CAMARA, abajo), no solo a la
+// mitad que usa el guante. 2026-12-13, probado con la camara: la abduccion del INDICE de la mano
+// robotica es hacia 150 (con 90 -> 0 hacia aduccion); la del MENIQUE, hacia 150. La PC manda
+// if4 90 -> 150 y mnf4 90 -> 150 (config.py). El modo guante (SERVOS[]) no se toco: if4 90 -> 0.
 typedef struct {
   const char *codigo;
   uint8_t canal;          // salida del PCA9685 (= posicion del angulo en la linea "C ...")
-  float minimo, maximo;
 } MotorCamara;
 const MotorCamara MOTORES_CAMARA[] = {
-  {"if3",   0, ESTIRADO_DEDOS,  90},
-  {"if1",   1, ESTIRADO_DEDOS, 160},
-  {"if4",   2,  0, 150},                                   // max sin medir
-  {"pf3",   3, 30, 115},
-  {"pf1",   4, ESTIRADO_DEDOS, 140},
-  {"pf4",   5, 25,  95},
-  {"mf3",   6, ESTIRADO_DEDOS,  90},
-  {"mf1",   7, ESTIRADO_DEDOS, 140},
-  {"af3",   8, ESTIRADO_DEDOS,  85},
-  {"af1",   9, ESTIRADO_DEDOS, 130},
-  {"mnf3", 10, ESTIRADO_DEDOS,  90},
-  {"mnf1", 11, ESTIRADO_DEDOS, 130},
-  {"mnf4", 12, 50, 150},                                   // max sin medir
-  {"mcb",  13, LIMITE_MUNECA_MIN, LIMITE_MUNECA_MAX},      // muneca (diferencial)
-  {"mcf",  14, LIMITE_MUNECA_MIN, LIMITE_MUNECA_MAX},
+  {"if3",   0}, {"if1",   1}, {"if4",   2}, {"pf3",   3}, {"pf1",   4},
+  {"pf4",   5}, {"mf3",   6}, {"mf1",   7}, {"af3",   8}, {"af1",   9},
+  {"mnf3", 10}, {"mnf1", 11}, {"mnf4", 12},
+  {"mcb",  13}, {"mcf",  14},   // muneca (diferencial)
 };
 #define CANT_MOTORES_CAMARA 15
 static_assert(sizeof(MOTORES_CAMARA) / sizeof(MOTORES_CAMARA[0]) == CANT_MOTORES_CAMARA,
@@ -1108,22 +1115,46 @@ static_assert(sizeof(MOTORES_CAMARA) / sizeof(MOTORES_CAMARA[0]) == CANT_MOTORES
 #define CAM_MCB 13
 #define CAM_MCF 14
 
+// Limites mecanicos de la planilla para los laterales (F4) en modo camara: {salida PCA, min, max}
+const struct { uint8_t canal; float minimo, maximo; } LIMITES_F4_CAMARA[] = {
+  { 2,  0, 150},   // if4: indice F4 (HOME 90)
+  {12, 50, 150},   // mnf4: menique F4 (HOME 90)
+};
+
 int8_t servoDeCamara[CANT_MOTORES_CAMARA];   // indice en SERVOS[] de cada motor (-1: muneca)
+float camMinimo[CANT_MOTORES_CAMARA], camMaximo[CANT_MOTORES_CAMARA];   // de SERVOS[] (prepararCamara)
 float camObjetivo[CANT_MOTORES_CAMARA];
 float camVelocidad = CAM_VELOCIDAD_INICIAL;
 bool camHomeApertura = false;   // HOME: la apertura del pulgar vuelve cuando el pulgar ya esta extendido
 uint32_t camTUltimoCuadro = 0, camCuadrosSeg = 0, camErrores = 0, camCuadrosEnGuante = 0;
 
-// Busca el canal de SERVOS[] que mueve cada salida del PCA (se llama en setup)
+// Busca el canal de SERVOS[] que mueve cada salida del PCA y toma su rango del modo guante
+// (se llama en setup)
 void prepararCamara() {
   for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
     servoDeCamara[k] = -1;
+    camMinimo[k] = LIMITE_MUNECA_MIN;
+    camMaximo[k] = LIMITE_MUNECA_MAX;
     if (k == CAM_MCB || k == CAM_MCF) continue;
     for (int i = 0; i < CANT_CANALES; i++)
       if (SERVOS[i].canal == MOTORES_CAMARA[k].canal) servoDeCamara[k] = i;
-    if (servoDeCamara[k] < 0)
+    int i = servoDeCamara[k];
+    if (i < 0) {
       consola.printf(">>> MODO CAMARA: la salida %d del PCA (%s) no tiene servo en SERVOS[]: no se mueve\n",
                     MOTORES_CAMARA[k].canal, MOTORES_CAMARA[k].codigo);
+      continue;
+    }
+    camMinimo[k] = min(SERVOS[i].anguloPlano, SERVOS[i].anguloDoblado);
+    camMaximo[k] = max(SERVOS[i].anguloPlano, SERVOS[i].anguloDoblado);
+    if (SERVOS[i].anguloOtroLado != SIN_OTRO_LADO) {
+      camMinimo[k] = min(camMinimo[k], (float)SERVOS[i].anguloOtroLado);
+      camMaximo[k] = max(camMaximo[k], (float)SERVOS[i].anguloOtroLado);
+    }
+    for (const auto &f4 : LIMITES_F4_CAMARA)
+      if (f4.canal == MOTORES_CAMARA[k].canal) {
+        camMinimo[k] = f4.minimo;
+        camMaximo[k] = f4.maximo;
+      }
   }
 }
 
@@ -1135,7 +1166,7 @@ float camActual(int k) {
 
 float camHome(int k) {
   if (k == CAM_MCB || k == CAM_MCF) return CENTRO_MUNECA;   // HOME de la muneca: los dos en 90
-  return servoDeCamara[k] >= 0 ? SERVOS[servoDeCamara[k]].anguloHome : MOTORES_CAMARA[k].minimo;
+  return servoDeCamara[k] >= 0 ? SERVOS[servoDeCamara[k]].anguloHome : camMinimo[k];
 }
 
 // Mueve los servos a los angulos v[] (solo los que cambiaron: menos trafico por I2C)
@@ -1194,7 +1225,7 @@ bool procesarCuadroCamara(const char *s) {
   camHomeApertura = false;
   for (int k = 0; k < CANT_MOTORES_CAMARA; k++) {
     if (!MUNECA_POR_CAMARA && (k == CAM_MCB || k == CAM_MCF)) continue;
-    camObjetivo[k] = constrain(v[k], MOTORES_CAMARA[k].minimo, MOTORES_CAMARA[k].maximo);
+    camObjetivo[k] = constrain(v[k], camMinimo[k], camMaximo[k]);
   }
   return true;
 }
@@ -2516,14 +2547,17 @@ void pasoCalibracionWeb(PaqueteManoEstado &e) {
 void enviarEstadoWeb() {
   static uint32_t tEnvio = 0;
   static uint8_t pasoAntes = 0;
+  static bool camaraAntes = false;
   if (!guanteRegistrado || sinSenalAvisado) return;
   uint32_t ahora = millis();
   PaqueteManoEstado e;
   pasoCalibracionWeb(e);
-  // Cambio de paso: se avisa en el momento (la pagina cambia la indicacion enseguida)
+  // Cambio de paso o de modo: se avisa en el momento (la pagina cambia enseguida)
   uint32_t periodo = calEstado != CAL_NO ? PERIODO_ESTADO_CAL_MS : PERIODO_ESTADO_WEB_MS;
-  if (e.calPaso == pasoAntes && ahora - tEnvio < periodo) return;
+  if (e.calPaso == pasoAntes && modoCamara == camaraAntes && ahora - tEnvio < periodo) return;
   pasoAntes = e.calPaso;
+  camaraAntes = modoCamara;
+  e.modoCamara = modoCamara;
   tEnvio = ahora;
   e.tipo = TIPO_MANO_ESTADO;
   e.tension_mV = (uint16_t)constrain(lroundf(tension * 1000), 0, 65535);
@@ -2621,6 +2655,9 @@ void procesar(const Recepcion &r) {
     consola.println(">>> Transmisor reiniciado: contadores a cero");
     recibidos = perdidos = ultimoSeq = 0;
     ultimoPedidoCal = -1;   // el contador de calibracion del guante tambien arranca de cero
+    // El guante arranca en modo guante: no es un cambio pedido. La mano sigue en su modo y el
+    // guante lo adopta (PaqueteManoEstado)
+    ultimoModoGuante = p.modoCamara;
     // El boton HOME del guante arranca suelto: no es un HOME -> HOME (no se toma el cero con las
     // primeras lecturas del guante). Si la mano estaba en HOME, se queda esperando el cero.
     if (homeBoton && !p.home) {
@@ -2643,6 +2680,24 @@ void procesar(const Recepcion &r) {
     sinSenalAvisado = false;
   }
   if (!guanteRegistrado) registrarGuante(r.mac);
+
+  // Modo camara elegido en este monitor (cam): el guante no manda nada. Solo se avisa (una vez
+  // por cambio) si desde el guante o la pagina se pide algo que se ignora.
+  if (camaraIndependiente) {
+    static uint8_t paradaAntes = 0, homeAntes = 0;
+    if (p.paradaEmergencia && !paradaAntes)
+      consola.println(">>> PARADA del guante IGNORADA: el modo camara se eligio en el monitor de la mano"
+                     " (para frenar: X o H en la PC; guante = volver a depender del guante)");
+    if (p.home && !homeAntes)
+      consola.println(">>> HOME del guante IGNORADO: el modo camara se eligio en el monitor de la mano (h aca o H en la PC)");
+    if (ultimoModoGuante >= 0 && p.modoCamara != ultimoModoGuante && !p.modoCamara)
+      consola.println(">>> Cambio de modo de la pagina IGNORADO: el modo camara se eligio en el monitor de la mano"
+                     " (escribir guante ahi para volver)");
+    paradaAntes = p.paradaEmergencia;
+    homeAntes = p.home;
+    ultimoModoGuante = p.modoCamara;
+    return;
+  }
   revisarBotonesGuante(p);
 
   // Bateria del guante: baja -> HOME y bloqueo; cargada -> actualizarHome() la libera
@@ -2670,11 +2725,16 @@ void procesar(const Recepcion &r) {
                   p.bateria_mV / 1000.0);
   }
 
-  // MODO CAMARA (elegido en la pagina del guante): la mano no sigue a los sensores
-  // del guante sino a la PC (ver MODO CAMARA); la parada y HOME del guante siguen andando
-  if ((bool)p.modoCamara != modoCamara) {
-    if (p.modoCamara) entrarModoCamara();
-    else salirModoCamara();
+  // MODO CAMARA (elegido en la pagina del guante o con cam / guante en este monitor): la mano no
+  // sigue a los sensores del guante sino a la PC (ver MODO CAMARA); la parada y HOME del guante
+  // siguen andando. Se hace caso al guante cuando CAMBIA lo que manda (o con su primer paquete):
+  // si el modo se eligio aca, el guante lo adopta al recibir PaqueteManoEstado y no lo pisa.
+  if (ultimoModoGuante < 0 || p.modoCamara != ultimoModoGuante) {
+    ultimoModoGuante = p.modoCamara;
+    if ((bool)p.modoCamara != modoCamara) {
+      if (p.modoCamara) entrarModoCamara();
+      else salirModoCamara();
+    }
   }
   if (modoCamara) return;
 
@@ -2845,7 +2905,8 @@ void comandoTension(const char *args) {
   }
   consola.printf(">>> TENSION servos: %.2f V | aviso < %.1f | critica < %.1f (HOME) | corte < %.1f (servos sueltos)\n",
                 tension, TENSION_AVISO, TENSION_CRITICA, TENSION_CORTE);
-  consola.printf(">>> Proteccion: %s%s%s\n", divisorConectado ? "ACTIVA" : "DESACTIVADA (sin divisor)",
+  consola.printf(">>> Proteccion: %s%s%s\n", !PROTECCION_TENSION ? "DESACTIVADA (PROTECCION_TENSION = false, solo se mide)"
+                                          : divisorConectado ? "ACTIVA" : "DESACTIVADA (sin divisor)",
                 fallaTension ? " | EN FALLA (h para rearmar)" : "", servosApagados ? " | SERVOS APAGADOS" : "");
 }
 
@@ -3081,6 +3142,37 @@ void ejecutarComando(char *linea) {
   }
 }
 
+// Comandos cam / guante del monitor de la mano.
+//   cam    : MODO CAMARA INDEPENDIENTE: la mano no depende del guante ni de la pagina (se ignoran su
+//            PARADA, su HOME y sus botones de modo; anda con el guante apagado). Se maneja desde la
+//            PC (H = HOME, X = servos sueltos) y desde este monitor (h, guante).
+//   guante : vuelve al MODO GUANTE (y la PARADA y el HOME del guante vuelven a valer)
+// El guante adopta el modo de la mano (PaqueteManoEstado): la pagina muestra el modo real.
+void comandoModo(bool camara) {
+  if (camara) {
+    if (camaraIndependiente) {
+      consola.println(">>> Ya esta en MODO CAMARA independiente del guante (guante = volver al modo guante)");
+      return;
+    }
+    camaraIndependiente = true;
+    paradaEmergencia = false;   // lo que venia del guante deja de valer
+    homeBoton = false;
+    if (!modoCamara) entrarModoCamara();
+    consola.println(">>> MODO CAMARA INDEPENDIENTE (elegido en el monitor de la mano): no depende del guante ni de la"
+                   " pagina (se ignoran su PARADA, su HOME y sus botones de modo). Para frenar: X o H en la PC."
+                   " guante = volver al modo guante");
+    consola.println(">>> Cerrar este monitor y abrir el programa de la camara (los dos no pueden usar el puerto a la vez)");
+  } else {
+    if (!modoCamara) {
+      consola.println(">>> Ya esta en MODO GUANTE (cam = pasar al modo camara)");
+      return;
+    }
+    camaraIndependiente = false;   // la PARADA y el HOME del guante se vuelven a leer con su proximo paquete
+    consola.println(">>> Modo elegido desde el monitor de la mano");
+    salirModoCamara();
+  }
+}
+
 // Una linea del USB: cuadro de la camara, 0 / X de la PC o comando del monitor
 void procesarLineaSerie(char *linea) {
   while (*linea == ' ') linea++;
@@ -3090,6 +3182,9 @@ void procesarLineaSerie(char *linea) {
     if (!procesarCuadroCamara(linea)) camErrores++;
     return;
   }
+  // Modo desde este monitor (igual que los botones GUANTE / CAMARA de la pagina)
+  if (strcasecmp(linea, "cam") == 0 || strcasecmp(linea, "camara") == 0) { comandoModo(true); return; }
+  if (strcasecmp(linea, "guante") == 0) { comandoModo(false); return; }
   if (strcmp(linea, "0") == 0) { comandoHomeCamara(); return; }       // tecla H de la PC
   if (strcmp(linea, "X") == 0) { comandoSueltosCamara(); return; }    // tecla X de la PC
   ejecutarComando(linea);
@@ -3148,7 +3243,9 @@ void setup() {
   for (int k = 0; k < 20; k++) { tension += leerTension(); delay(2); }
   tension /= 20;
   divisorConectado = tension >= TENSION_SIN_DIVISOR;
-  if (divisorConectado)
+  if (divisorConectado && !PROTECCION_TENSION)
+    consola.printf("Tension de los servos: %.2f V (PROTECCION POR BAJA TENSION DESACTIVADA: solo se mide)\n", tension);
+  else if (divisorConectado)
     consola.printf("Tension de los servos: %.2f V (proteccion: critica < %.1f V -> HOME, corte < %.1f V)\n",
                   tension, TENSION_CRITICA, TENSION_CORTE);
   else
@@ -3191,8 +3288,8 @@ void setup() {
   consola.println("          k = compensacion del pulgar (k 0.4 = cambiar K) | g = ganancia (g13 1.6 = canal 13; 1 = sin ganancia)");
   consola.println("          e = correccion automatica de deriva (e0 apagar, e1 prender)");
   consola.println("Botones del guante: PARADA (quieta donde esta) | HOME (HOME y quieta; otra vez: toma el CERO y sigue) | CAL (c y despues m)");
-  consola.println("MODO CAMARA (boton CAMARA de la pagina): sigue a la PC por este USB (C a0 ... a14) | vc 200 = velocidad"
-                 " | desde la PC: 0 = HOME, X = servos sueltos");
+  consola.println("MODO CAMARA: boton CAMARA de la pagina o cam aca (guante = volver) | sigue a la PC por este USB"
+                 " (C a0 ... a14) | vc 200 = velocidad | desde la PC: 0 = HOME, X = servos sueltos");
 
   cola = xQueueCreate(20, sizeof(Recepcion));
   if (esp_now_init() != ESP_OK) {
@@ -3228,7 +3325,9 @@ void loop() {
   // paquete, procesar() avisa "Senal recuperada" y actualizarHome() le
   // devuelve el control al guante
   if (tUltimoRx && !sinSenalAvisado && millis() - tUltimoRx > TIMEOUT_SENAL_MS) {
-    if (modoCamara)
+    if (camaraIndependiente)
+      ;   // no depende del guante: nada que avisar
+    else if (modoCamara)
       consola.println(">>> SIN SENAL del guante: en modo camara la mano sigue a la camara (sin la PARADA ni el HOME"
                      " del guante; X o H en la PC). Esperando al guante...");
     else if (!VOLVER_HOME_SIN_SENAL)
@@ -3252,7 +3351,7 @@ void loop() {
 
   // Nunca llego un paquete: avisar cada 3 s (si no, el receptor queda en silencio)
   static uint32_t ultimoAvisoEspera = millis();
-  if (!hayDatos && !largoDistinto && millis() - ultimoAvisoEspera > 3000) {
+  if (!hayDatos && !largoDistinto && !camaraIndependiente && millis() - ultimoAvisoEspera > 3000) {
     ultimoAvisoEspera = millis();
     consola.println(">>> ESPERANDO AL GUANTE: no llego ningun paquete. Revisar que la C3 este encendida "
                    "y tenga grabado \"5. Guante - ESP32-C3(Transmisor)\" (no otra prueba)");

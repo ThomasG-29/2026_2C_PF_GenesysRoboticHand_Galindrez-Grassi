@@ -133,6 +133,9 @@ typedef struct __attribute__((packed)) {
   uint8_t  calIndicacion;   // que hacer ahora: CAL_IND_...
   uint16_t calRestante_ds;  // tiempo que falta en este paso (decimas de s); CAL_ESPERA_N = espera n (mp)
   uint16_t calDuracion_ds;  // lo que dura este paso (decimas de s)
+  uint8_t  modoCamara;      // modo en que esta la mano (1 = camara). Se puede cambiar tambien
+                            // desde el monitor de la mano (cam / guante): el guante lo adopta
+                            // para que la pagina muestre el modo real
 } PaqueteManoEstado;
 
 // Que hay que hacer en cada paso de la calibracion (la pagina tiene el texto)

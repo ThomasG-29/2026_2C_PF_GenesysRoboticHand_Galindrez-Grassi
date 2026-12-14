@@ -13,7 +13,7 @@ if not exist "%PY%" (
     exit /b 1
 )
 
-rem Se puede pasar la opcion como argumento (1, 2, 3 o 4) para no ver el menu
+rem Se puede pasar la opcion como argumento (1 a 5) para no ver el menu
 set "OPCION=%~1"
 if not "%OPCION%"=="" goto elegida
 
@@ -25,11 +25,12 @@ echo   1 = Mover la mano con las dos camaras (ZV-1 + GoPro)
 echo   2 = Solo ver las dos camaras, sin mover la mano
 echo   3 = Mover la mano con la ZV-1 + la camara de la notebook
 echo   4 = Mover la mano con una sola camara (la de la notebook)
+echo   5 = Mover la mano eligiendo las camaras de una lista (cualquier camara conectada)
 echo.
-echo   Antes de la opcion 1, 3 o 4: mano enchufada por USB y monitor serie cerrado.
+echo   Antes de la opcion 1, 3, 4 o 5: mano enchufada por USB y monitor serie cerrado.
 echo   Para la GoPro: app GoPro Webcam abierta.
 echo.
-choice /c 1234 /n /m "Elegir 1, 2, 3 o 4: "
+choice /c 12345 /n /m "Elegir 1, 2, 3, 4 o 5: "
 set "OPCION=%errorlevel%"
 
 :elegida
@@ -40,6 +41,8 @@ if "%OPCION%"=="3" set ARGS=--cam-b "User Facing" --nombre-b "B Notebook"
 rem 4: una sola camara, la de la notebook (para usar otra, cambiar "User Facing" por parte de su
 rem    nombre en Windows: el programa lista las camaras que encuentra al arrancar)
 if "%OPCION%"=="4" set ARGS=--una-camara --cam-a "User Facing" --nombre-a "Notebook"
+rem 5: al arrancar muestra las camaras conectadas y pregunta cual usar (una o dos)
+if "%OPCION%"=="5" set "ARGS=--elegir"
 
 echo.
 echo Abriendo... (tarda unos segundos; en la ventana: ESPACIO activa, Q sale)
