@@ -57,7 +57,7 @@ El proyecto se enfoca en el diseño y materialización de una mano robótica que
 
 **Objetivo general:** diseñar, construir y poner en funcionamiento un prototipo de mano robótica antropomórfica de cinco dedos y muñeca, accionada por tendones, que copie en tiempo real los movimientos de un operador medidos con un guante sensorizado y transmitidos de forma inalámbrica.
 
-> [!NOTE]
+> [!NOTA]
 > Está orientado a trabajos en **entornos peligrosos o difíciles de acceder** donde la habilidad manual de una persona sea importante.
 
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
@@ -75,7 +75,7 @@ El objetivo es **agarrar y mover objetos a distancia**, en lugares peligrosos o 
 |:---:|:---:|:---:|:---:|
 | Reactores nucleares y sectores con radiación | Ambientes con gases tóxicos | Temperaturas muy bajas o muy elevadas | Sectores donde peligre la salud o la vida |
 
-> [!TIP]
+> [!]
 > La idea central es que manejar el robot sea **tan natural como mover la propia mano**, sin botones ni comandos que aprender.
 
 ### Funcionamiento
@@ -97,7 +97,7 @@ flowchart LR
     end
 ```
 
-> [!IMPORTANT]
+> [!IMPORTANTE]
 > **Botones de seguridad en el guante:** parada de emergencia (detiene el robot al instante), HOME (vuelve a la posición inicial) y calibración (ajusta el guante a cada usuario).
 
 ### Alcance
@@ -129,7 +129,7 @@ flowchart LR
 </tr>
 </table>
 
-> [!NOTE]
+> [!NOTA]
 > Todos los ítems comprometidos en la propuesta final se cumplieron.
 
 <p align="right"><a href="#top">↑ Volver arriba</a></p>
@@ -237,15 +237,6 @@ flowchart LR
 <a id="instrucciones"></a>
 ## Instrucciones de uso
 
-### Instalación
-1. Clonar el repositorio:
-   ```bash
-   git clone https://github.com/ThomasG-29/2026_2C_PF_GenesysRoboticHand_Galindrez-Grassi.git
-   ```
-2. Abrir `Códigos/Codigos.code-workspace` en VS Code con PlatformIO (instala solo las librerías).
-3. Subir `5. Guante - ESP32-C3(Transmisor)` al ESP32-C3 y `5. Mano - ESP32(Receptor)` al ESP32. Ambos comparten `paquete.h`, que debe ser idéntico.
-
-### Uso
 1. Enchufar la fuente de la mano: va a HOME y espera al guante.
 2. Encender el guante con la mano estirada, los dedos juntos y la muñeca derecha.
 3. Si es un usuario nuevo, apretar **CAL**, confirmar y seguir las posturas (61 s). Si la mano no sigue al guante, apretar HOME dos veces para tomar el cero.
@@ -270,7 +261,7 @@ flowchart LR
 
 </details>
 
-> [!CAUTION]
+> [!CUIDADO]
 > No acercar los dedos a la mano encendida, no forzar sus articulaciones, no sostener objetos de más de 2 kg, calientes o cortantes, y desconectar la fuente antes de abrir el antebrazo. Ante cualquier movimiento inesperado, apretar PARADA.
 
 <details>
