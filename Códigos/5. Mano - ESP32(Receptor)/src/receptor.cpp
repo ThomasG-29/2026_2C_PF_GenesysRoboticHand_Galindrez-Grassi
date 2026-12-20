@@ -82,7 +82,10 @@
 //   h      : llevar la mano a HOME y dejarla quieta ahi (h otra vez: sigue al guante). Al encender,
 //            h sigue al guante con el cero guardado (sin tomarlo con el boton HOME)
 //   e      : correccion automatica de deriva de los dedos: e = ver, e0 = apagar, e1 = prender
-//   y      : cuenta de la muneca: y1 = con corrimiento comun de los 3 flex (por defecto), y0 = anterior
+//   y      : cuenta de la muneca: y1 = con corrimiento comun de los 3 flex, y0 = anterior
+//            (solo se usan con el eje exclusivo apagado, j0)
+//   j      : muneca con EJE EXCLUSIVO (por defecto): adelante O costado, nunca los dos a la vez.
+//            j = ver el estado, j0 = apagar (cuenta anterior, y), j1 = prender (se guarda)
 //   v      : ver la tension de los servos; v 5.12 = corregirla con lo que marca el tester
 //   w      : modo ajuste: muestra solo los potenciometros (para acomodarlos), w para salir
 //   k      : ver la compensacion del pulgar; k 0.4 = cambiar K (se guarda)
@@ -1445,6 +1448,184 @@ bool costadoValido(const CalMuneca &c, int postura) {
 #define MODO_COMUN_ESCALA 300.0f
 bool munecaModoComun = true;
 
+// =====================================================
+// EJE EXCLUSIVO DE LA MUNECA (2026-12-19, flex 6, 7 y 8 nuevos)
+// =====================================================
+// Medido con el guante puesto (registro guiado, unidades del receptor 10k^2/R, cambio respecto
+// del centro): reposo R6 ~12900, R7 ~11700, R8 ~11650 ohm reales.
+//   adelante: R6 +640  R7 +425  R8 +430   -> el 6 sube mucho y los laterales suben JUNTOS
+//   menique : R6  +30  R7 +460  R8 -275   -> R7 sube y R8 baja
+//   pulgar  : R6 +105  R7  -70  R8 +370   -> R8 sube
+// O sea: el flex 6 casi no se entera de los costados, pero ir hacia adelante mueve los laterales
+// tanto como un costado (la mano iba adelante y de costado a la vez). Ademas, despues de cada
+// movimiento los 3 flex NO vuelven al mismo valor (quedan 100-350 mas abajo y suben despacio,
+// minutos): con la muneca derecha eso parecia un costado.
+// Por eso la muneca hace UN movimiento a la vez:
+//   - adelante (f) sale SOLO del flex 6. Mientras f esta por encima de EXCL_F_ACTIVO la muneca
+//     esta "ADELANTE" y el costado queda en el centro, se muevan como se muevan el 7 y el 8.
+//   - costado (s) sale del 7 y el 8 (lo que se aparta de como suben juntos hacia adelante,
+//     desvioCostado). Entra a "COSTADO" si |s| pasa EXCL_S_ENTRADA durante EXCL_CONFIRMAR_MS con
+//     f chico; ahi el servo de adelante queda derecho. Si estando de costado f pasa
+//     EXCL_F_CORTA_COSTADO (el costado le cambia al flex 6 solo ~0.15), pasa a adelante.
+//   - al volver de cualquiera de los dos (f o s cerca de cero) queda "LIBRE" (adelante permitido,
+//     costado en el centro) y, cuando los 3 flex quedan quietos EXCL_ASENTAR_MS, el centro se
+//     re-toma con esos valores (no se guarda): el corrimiento que deja cada movimiento no queda
+//     como costado. Mientras se asientan no se puede entrar al costado.
+// Simulado con el registro (scratchpad simular.py): adelante nunca movio el costado, los costados
+// nunca movieron adelante, y cerrar el puno / abrir el pulgar no movieron nada.
+// j0 vuelve a la cuenta anterior (y0 / y1), j1 la prende (se guarda en "munExcl").
+#define EXCL_F_ACTIVO         0.25f   // f mayor: muneca ADELANTE (costado bloqueado)
+#define EXCL_F_REPOSO         0.12f   // f menor: termino el adelante
+#define EXCL_F_MAX_COSTADO    0.20f   // para entrar al costado f tiene que ser menor que esto
+#define EXCL_F_CORTA_COSTADO  0.45f   // estando de costado, f mayor pasa a ADELANTE
+#define EXCL_S_ENTRADA        0.35f   // |s| mayor (durante EXCL_CONFIRMAR_MS): COSTADO
+#define EXCL_S_SALIDA         0.15f   // |s| menor: termino el costado...
+#define EXCL_FRACCION_SALIDA  0.45f   // ...o menor que esta fraccion de lo maximo que llego (el flex
+                                      //    no vuelve del todo: despues del pulgar quedaba ~0.5)
+#define EXCL_CONFIRMAR_MS     150     // el costado tiene que durar esto (el arranque de un adelante
+                                      //    puede mover primero los laterales)
+#define EXCL_ASENTAR_MS       800     // quietos este tiempo despues de un movimiento -> nuevo centro
+#define EXCL_ASENTAR_MAX_MS   4000    // si no se quedan quietos en este tiempo, no se re-toma
+#define EXCL_QUIETO           60.0f   // variacion maxima de cada flex para considerarlo quieto
+#define EXCL_S_MAX_RECENTRO   0.80f   // con |s| mayor quieto es un costado de verdad: no se re-toma
+#define RECENTRADO_TAU_EXCL_MS 5000.0f // recentrado lento en LIBRE (mas rapido que sin eje exclusivo)
+// Calibracion en la mano del 2026-12-19: adelante R6 +419 R7 +556 R8 +360, menique R6 +108
+// R7 +348 R8 -199, pulgar R6 +32 R7 -148 R8 +207. Al menique el flex 6 sube 0.26 de lo que
+// sube adelante (pasaba EXCL_F_ACTIVO): adelante tiene que DOMINAR al costado.
+#define EXCL_F_DOMINA         0.5f    // adelante solo si f > esto x |s|; costado si f < esto x |s|
+// PROTECCION CONTRA LECTURAS IMPOSIBLES (2026-12-19): con el flex 6 flojo llego R6 ~73 kohm un
+// rato, el asentado lo tomo como centro y la muneca quedo trabada ADELANTE (en ADELANTE no se
+// recentra nunca). Ahora el centro solo se mueve hasta EXCL_CENTRO_FRACCION del recorrido de cada
+// flex respecto del centro CALIBRADO, y una lectura mas lejos que EXCL_LECTURA_RARA recorridos se
+// ignora (la muneca se queda donde estaba y se avisa).
+#define EXCL_CENTRO_FRACCION  1.0f    // el centro re-tomado puede alejarse hasta 1 recorrido
+#define EXCL_CENTRO_MIN       150.0f  // (recorrido minimo considerado, en unidades 10k^2/R)
+#define EXCL_LECTURA_RARA     4.0f    // mas lejos que 4 recorridos: cable suelto / flex roto
+// DERIVA DEL FLEX 6 (prueba en vivo 2026-12-19): al volver de adelante el 6 cae ~150 por debajo
+// del reposo y vuelve a subir solo (~+100 en 10 s). El asentado tomaba ese pozo como centro, la
+// subida parecia adelante (A6 iba 90 -> 96 quieta), un menique la paso a ADELANTE y no salia mas
+// (para salir el 6 tenia que bajar hasta el pozo). Bajar del centro da f negativo (inofensivo):
+//   - el asentado NUNCA baja el centro del flex 6 (solo lo sube)
+//   - el recentrado lento lo baja con EXCL_TAU_BAJAR_6_MS (no sigue al pozo, si a la deriva real)
+//   - de ADELANTE tambien se sale si el 6 esta en reposo respecto del centro CALIBRADO
+#define EXCL_TAU_BAJAR_6_MS   60000.0f
+
+extern int acopleToma;   // (ACOPLE PULGAR -> MUNECA, mas abajo)
+bool munecaExclusiva = true;
+float centroCal[3];             // centro de la ultima calibracion / HOME guardado (sin asentados)
+uint32_t lecturasRaras = 0;
+
+// Recorrido de un flex de la muneca: el mayor cambio de las posturas calibradas
+float recorridoMuneca(int k) {
+  float m = EXCL_CENTRO_MIN;
+  for (int p = POSTURA_ADELANTE; p < CANT_POSTURAS; p++) m = max(m, fabsf(muneca.cambio[p][k]));
+  return m;
+}
+
+// Lectura imposible de algun flex de la muneca (lejisimos del centro calibrado)
+int flexMunecaRaro(const float r[3]) {
+  for (int k = 0; k < 3; k++)
+    if (fabsf(r[k] - centroCal[k]) > EXCL_LECTURA_RARA * recorridoMuneca(k)) return k + 6;   // 6, 7 u 8
+  return 0;
+}
+
+// El centro (asentado o recentrado) no se aleja del calibrado mas de EXCL_CENTRO_FRACCION
+void limitarCentroMuneca() {
+  for (int k = 0; k < 3; k++) {
+    float lim = EXCL_CENTRO_FRACCION * recorridoMuneca(k);
+    muneca.centro[k] = constrain(muneca.centro[k], centroCal[k] - lim, centroCal[k] + lim);
+  }
+}
+enum { EJE_LIBRE, EJE_ADELANTE, EJE_COSTADO } ejeMuneca = EJE_LIBRE;
+bool ejeConfirmando = false, ejeAsentando = false;
+uint32_t tEjeConfirmar = 0, tAsentarInicio = 0, tAsentarVentana = 0;
+float picoCostado = 0;
+float asentarMin[3], asentarMax[3];
+uint32_t centrosRetomados = 0;
+
+const char *textoEje() {
+  return ejeMuneca == EJE_ADELANTE ? "ADELANTE" : ejeMuneca == EJE_COSTADO ? "COSTADO" : ejeAsentando ? "asentando" : "libre";
+}
+
+void reiniciarEjeMuneca() {
+  ejeMuneca = EJE_LIBRE;
+  ejeConfirmando = ejeAsentando = false;
+}
+
+void empezarAsentar(const float r[3]) {
+  ejeAsentando = true;
+  tAsentarInicio = tAsentarVentana = millis();
+  for (int k = 0; k < 3; k++) asentarMin[k] = asentarMax[k] = r[k];
+}
+
+// Se llama con cada paquete (desde calcularMuneca). r = R6/R7/R8 (ya sin el acople del pulgar),
+// f y s = postura sin filtrar
+void actualizarEjeMuneca(const float r[3], float f, float s) {
+  uint32_t ahora = millis();
+  float as = fabsf(s);
+  switch (ejeMuneca) {
+    case EJE_LIBRE:
+      if (f > EXCL_F_ACTIVO && f > EXCL_F_DOMINA * as) {
+        ejeMuneca = EJE_ADELANTE;
+        ejeConfirmando = ejeAsentando = false;
+      } else if (as > EXCL_S_ENTRADA && f < max(EXCL_F_MAX_COSTADO, EXCL_F_DOMINA * as) && !ejeAsentando) {
+        if (!ejeConfirmando) { ejeConfirmando = true; tEjeConfirmar = ahora; }
+        if (ahora - tEjeConfirmar >= EXCL_CONFIRMAR_MS) {
+          ejeMuneca = EJE_COSTADO;
+          ejeConfirmando = false;
+          picoCostado = as;
+        }
+      } else {
+        ejeConfirmando = false;
+      }
+      break;
+    case EJE_ADELANTE: {
+      float c6 = muneca.cambio[POSTURA_ADELANTE][M6];
+      float fCal = c6 > 0 ? (r[M6] - centroCal[M6]) / c6 : f;   // respecto del centro calibrado
+      if (f < EXCL_F_REPOSO || fCal < EXCL_F_REPOSO) { ejeMuneca = EJE_LIBRE; empezarAsentar(r); }
+      break;
+    }
+    case EJE_COSTADO:
+      if (f > EXCL_F_CORTA_COSTADO) { ejeMuneca = EJE_ADELANTE; break; }
+      picoCostado = max(picoCostado, as);
+      if (as < max(EXCL_S_SALIDA, EXCL_FRACCION_SALIDA * picoCostado)) { ejeMuneca = EJE_LIBRE; empezarAsentar(r); }
+      break;
+  }
+
+  // Despues de un movimiento: cuando los flex se quedan quietos, ese es el centro nuevo
+  // (no durante una calibracion: ahi el centro lo mide la calibracion)
+  if (ejeMuneca != EJE_LIBRE || !ejeAsentando) return;
+  bool quieto = true;
+  for (int k = 0; k < 3; k++) {
+    asentarMin[k] = min(asentarMin[k], r[k]);
+    asentarMax[k] = max(asentarMax[k], r[k]);
+    if (asentarMax[k] - asentarMin[k] > EXCL_QUIETO) quieto = false;
+  }
+  if (!quieto) {
+    if (ahora - tAsentarInicio > EXCL_ASENTAR_MAX_MS) { ejeAsentando = false; return; }
+    tAsentarVentana = ahora;   // se sigue moviendo: la ventana de quietud vuelve a empezar
+    for (int k = 0; k < 3; k++) asentarMin[k] = asentarMax[k] = r[k];
+    return;
+  }
+  if (ahora - tAsentarVentana < EXCL_ASENTAR_MS) return;
+  ejeAsentando = false;
+  bool calibrando = calibrandoInicio || calEstado != CAL_NO || acopleToma;
+  if (calibrando || as > EXCL_S_MAX_RECENTRO || f > EXCL_F_ACTIVO) return;
+  for (int k = 0; k < 3; k++) muneca.centro[k] = k == M6 ? max(muneca.centro[M6], r[M6]) : r[k];
+  limitarCentroMuneca();
+  centrosRetomados++;
+}
+
+void imprimirEjeMuneca() {
+  consola.printf(">>> Muneca: eje exclusivo %s (j0 = apagar, j1 = prender)", munecaExclusiva ? "PRENDIDO" : "APAGADO");
+  if (munecaExclusiva)
+    consola.printf(" | ahora %s | centro re-tomado %lu veces | centro R6/R7/R8 %.0f/%.0f/%.0f (calibrado"
+                  " %.0f/%.0f/%.0f) | lecturas imposibles %lu", textoEje(),
+                  (unsigned long)centrosRetomados, muneca.centro[M6], muneca.centro[M7], muneca.centro[M8],
+                  centroCal[M6], centroCal[M7], centroCal[M8], (unsigned long)lecturasRaras);
+  consola.println();
+}
+
 float det3(const float m[3][3]) {
   return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
          m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
@@ -1495,7 +1676,23 @@ void posturaModoComun(const float x[3], float &f, float &s) {
   s = 0;
 }
 
+// Eje exclusivo: adelante solo con el flex 6; costado solo con el 7 y el 8 (sin restarle nada al 6:
+// cuando hay costado, adelante queda bloqueado)
+void posturaExclusiva(const float x[3], float &f, float &s) {
+  f = x[M6] / muneca.cambio[POSTURA_ADELANTE][M6];
+  float d = desvioCostado(muneca, x[M7], x[M8]);
+  s = 0;
+  const int lados[] = {POSTURA_MENIQUE, POSTURA_PULGAR};
+  for (int lado : lados) {
+    float dLado = desvioCostado(muneca, muneca.cambio[lado][M7], muneca.cambio[lado][M8]);
+    if (!costadoValido(muneca, lado) || d * dLado <= 0) continue;   // es hacia el otro costado
+    s = lado == POSTURA_MENIQUE ? d / dLado : -d / dLado;
+    break;
+  }
+}
+
 void posturaMuneca(const float x[3], float &f, float &s) {
+  if (munecaExclusiva) { posturaExclusiva(x, f, s); return; }
   if (munecaModoComun) { posturaModoComun(x, f, s); return; }
   // 1) Costado, solo con los flex 7 y 8: el desvio respecto de la proporcion
   //    de adelante se compara con el de cada costado en la calibracion
@@ -1677,9 +1874,31 @@ void cargarAcopleMuneca() {
 // Muneca compensada: angulos del servo de adelante y del lateral a partir de
 // R6, R7 y R8 juntos
 void calcularMuneca(const float r[3], float &angulo6, float &angulo7) {
+  // Lectura imposible (cable suelto): la muneca se queda donde estaba (ver EJE EXCLUSIVO)
+  static float ultimo6 = SERVOS[FLEX_MUNECA_ADELANTE].anguloPlano, ultimo7 = SERVOS[FLEX_MUNECA_LATERAL].anguloPlano;
+  static uint32_t tAvisoRaro = 0;
+  int raro = flexMunecaRaro(r);
+  if (raro) {
+    lecturasRaras++;
+    if (millis() - tAvisoRaro > 5000) {
+      tAvisoRaro = millis();
+      consola.printf(">>> FLEX %d con lectura imposible (%.0f, centro calibrado %.0f): cable suelto o flex roto?"
+                    " La muneca se queda quieta\n", raro, r[raro - 6], centroCal[raro - 6]);
+    }
+    angulo6 = ultimo6;
+    angulo7 = ultimo7;
+    return;
+  }
   float x[3], f, s;
   for (int k = 0; k < 3; k++) x[k] = r[k] - muneca.centro[k];
   posturaMuneca(x, f, s);
+
+  // Eje exclusivo: o adelante o costado (el otro queda en el centro)
+  if (munecaExclusiva) {
+    actualizarEjeMuneca(r, f, s);
+    if (ejeMuneca == EJE_COSTADO) f = 0;
+    else s = 0;
+  }
 
   // Si R6 baja (por ejemplo, al cerrar el puno el guante tira del flex) f da
   // negativo: se toma como muneca derecha
@@ -1691,6 +1910,8 @@ void calcularMuneca(const float r[3], float &angulo6, float &angulo7) {
   float zona = ZONA_CENTRO_COSTADO + (1.0f - ZONA_CENTRO_COSTADO) * ZONA_LATERAL_EXTRA_ADELANTE * f;
   float t = aplicarZonaCentro(constrain(fabsf(s), 0.0f, 1.0f), zona);
   angulo7 = sl.anguloPlano + t * ((s >= 0 ? sl.anguloDoblado : sl.anguloOtroLado) - sl.anguloPlano);
+  ultimo6 = angulo6;
+  ultimo7 = angulo7;
 }
 
 // Barrido lento de un servo entre dos angulos
@@ -1824,6 +2045,8 @@ void guardarCalibracion() {
 // La calibracion de muneca se guarda aparte (la de antes, de 2 flex, estaba
 // en "acople" y ya no se usa)
 void guardarMuneca() {
+  reiniciarEjeMuneca();   // centro o calibracion nuevos: el eje exclusivo arranca de cero
+  for (int k = 0; k < 3; k++) centroCal[k] = muneca.centro[k];
   memoria.putBytes("muneca", &muneca, sizeof(muneca));
   memoria.putBool("munecaOk", munecaCalibrada);
 }
@@ -1837,6 +2060,10 @@ bool esMunecaCompensada(int i) {
 // siempre al mismo valor; cuanto cambian en cada postura si se mantiene).
 // Si la muneca parece doblada, deja el centro guardado.
 bool recentrarMuneca(const float medido[3]) {
+  if (int raro = flexMunecaRaro(medido)) {
+    consola.printf(">>> FLEX %d con lectura imposible (%.0f): se deja el centro guardado\n", raro, medido[raro - 6]);
+    return false;
+  }
   float x[3], f, s;
   for (int k = 0; k < 3; k++) x[k] = medido[k] - muneca.centro[k];
   posturaMuneca(x, f, s);
@@ -1909,6 +2136,7 @@ void cargarCalibracion() {
   if (memoria.getBool("munecaOk", false) && memoria.isKey("muneca") &&
       memoria.getBytesLength("muneca") == sizeof(muneca)) {
     memoria.getBytes("muneca", &muneca, sizeof(muneca));
+    for (int k = 0; k < 3; k++) centroCal[k] = muneca.centro[k];
     munecaCalibrada = true;
   } else {
     consola.println("Muneca sin compensar (flex 6, 7 y 8): hacer la calibracion de muneca (m) con el guante puesto.");
@@ -2612,9 +2840,17 @@ void recentrarMunecaAuto(const float r[3], float bpul) {
   float x[3], f, sl;
   for (int k = 0; k < 3; k++) x[k] = r[k] - muneca.centro[k];
   posturaMuneca(x, f, sl);
-  if (fabsf(f) > RECENTRADO_F || fabsf(sl) > RECENTRADO_S) return;
-  float a = dt / RECENTRADO_TAU_MS;
-  for (int k = 0; k < 3; k++) muneca.centro[k] += a * x[k];
+  float tau = RECENTRADO_TAU_MS;
+  if (munecaExclusiva) {
+    // Solo en LIBRE ya asentada y sin empezar un costado (ver EJE EXCLUSIVO)
+    if (ejeMuneca != EJE_LIBRE || ejeAsentando || ejeConfirmando || fabsf(sl) > EXCL_S_ENTRADA) return;
+    tau = RECENTRADO_TAU_EXCL_MS;
+  }
+  if (fabsf(f) > RECENTRADO_F || fabsf(sl) > RECENTRADO_S || flexMunecaRaro(r)) return;
+  float a = dt / tau;
+  for (int k = 0; k < 3; k++)
+    muneca.centro[k] += (munecaExclusiva && k == M6 && x[k] < 0 ? dt / EXCL_TAU_BAJAR_6_MS : a) * x[k];
+  limitarCentroMuneca();
 }
 
 // Cambio de modo con los botones GUANTE / CAMARA de la pagina
@@ -2846,6 +3082,7 @@ void procesar(const Recepcion &r) {
                                         bateriaGuanteBaja ? " BAJA" : "", textoCargaGuante());
     if (paradaEmergencia) consola.print(" | PARADA");
     if (homeBoton || homeManual) consola.print(" | HOME");
+    if (munecaCalibrada && munecaExclusiva) consola.printf(" | muneca %s", textoEje());
     consola.println();
   }
 }
@@ -3025,7 +3262,11 @@ void ejecutarComando(char *linea) {
       moverCentro(i, actual);
       if (esBidireccional(i) && !otroLadoValido(i)) rOtroLado[i] = otroLadoInicial(rPlano[i]);
     }
-    if (munecaCalibrada && (n == 0 || n - 1 == FLEX_MUNECA_ADELANTE || n - 1 == FLEX_MUNECA_LATERAL)) {
+    int raroZ = munecaCalibrada ? flexMunecaRaro(rFiltradaMuneca) : 0;
+    if (raroZ)
+      consola.printf(">>>   FLEX %d con lectura imposible (%.0f): el centro de la muneca NO se cambia\n", raroZ,
+                    rFiltradaMuneca[raroZ - 6]);
+    if (munecaCalibrada && !raroZ && (n == 0 || n - 1 == FLEX_MUNECA_ADELANTE || n - 1 == FLEX_MUNECA_LATERAL)) {
       consola.printf(">>>   muneca centro R6/R7/R8 %.0f/%.0f/%.0f -> %.0f/%.0f/%.0f\n", muneca.centro[M6],
                     muneca.centro[M7], muneca.centro[M8], rFiltradaMuneca[M6], rFiltradaMuneca[M7], rFiltradaMuneca[M8]);
       for (int k = 0; k < 3; k++) muneca.centro[k] = rFiltradaMuneca[k];
@@ -3085,6 +3326,13 @@ void ejecutarComando(char *linea) {
     }
     consola.printf(">>> Muneca: %s (y0 = cuenta anterior, y1 = con corrimiento comun)\n",
                   munecaModoComun ? "con CORRIMIENTO COMUN de los 3 flex" : "cuenta ANTERIOR (sin corrimiento comun)");
+  } else if (c == 'j') {
+    if (linea[1] == '0' || linea[1] == '1') {
+      munecaExclusiva = linea[1] == '1';
+      memoria.putBool("munExcl", munecaExclusiva);
+      reiniciarEjeMuneca();
+    }
+    imprimirEjeMuneca();
   } else if (c == 'e') {
     if (linea[1] == '0' || linea[1] == '1') {
       autoCero = linea[1] == '1';
@@ -3239,6 +3487,7 @@ void setup() {
   cargarGanancia();
   autoCero = memoria.getBool("autoCero", true);
   munecaModoComun = memoria.getBool("modoComun", true);
+  munecaExclusiva = memoria.getBool("munExcl", true);
   reiniciarAutoCero();
   for (int k = 0; k < 20; k++) { tension += leerTension(); delay(2); }
   tension /= 20;

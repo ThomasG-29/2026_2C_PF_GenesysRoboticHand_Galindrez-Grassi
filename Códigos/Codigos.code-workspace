@@ -4,31 +4,69 @@
   // platformio.ini está en la raíz de una carpeta del workspace.
   // Al crear un proyecto nuevo, agregarlo acá.
   "folders": [
-    // Guante (ESP32-S3 Mini)
-    { "name": "1. Guante v1", "path": "1. Guante v1" },
-    { "name": "1. Guante v2", "path": "1. Guante v2" },
-    { "name": "1. Guante v3", "path": "1. Guante v3" },
-    // Mano robot (ESP32 + PCA9685)
-    { "name": "2. Mano - Servomotores_mano_robot", "path": "2. Mano - Servomotores_mano_robot" },
-    { "name": "2. Mano - Servos_esp32_PCA", "path": "2. Mano - Servos_esp32_PCA" },
-    // Comunicación ESP-NOW guante -> mano
-    { "name": "3. ESP-NOW - Transmisor_C3", "path": "3. ESP-NOW - Transmisor_C3" },
-    { "name": "3. ESP-NOW - Receptor_ESP32", "path": "3. ESP-NOW - Receptor_ESP32" },
-    // Flex 1 del guante (C3) -> servo de la mano (ESP32): un proyecto, dos entornos
-    { "name": "3. ESP-NOW - Prueba_Servo_Sensor", "path": "3. ESP-NOW - Prueba_Servo_Sensor" },
-    // Pruebas iniciales con Arduino Uno
-    { "name": "4. Arduino - Pruebas_funcionales_flex_servos", "path": "4. Arduino - Pruebas_funcionales_flex_servos" },
-    { "name": "4. Arduino - prueba_5_sensores_flex", "path": "4. Arduino - prueba_5_sensores_flex" },
-    { "name": "4. Arduino - prueba_potenciometro_servo", "path": "4. Arduino - prueba_potenciometro_servo" },
-    { "name": "4. Arduino - prueba_sensores_flex", "path": "4. Arduino - prueba_sensores_flex" },
-    { "name": "4. Arduino - Sensor_flex", "path": "4. Arduino - Sensor_flex" },
-    // Version definitiva: guante (C3) -> ESP-NOW -> mano (ESP32 + PCA9685)
-    { "name": "5. Guante - ESP32-C3(Transmisor)", "path": "5. Guante - ESP32-C3(Transmisor)" },
-    { "name": "5. Mano - ESP32(Receptor)", "path": "5. Mano - ESP32(Receptor)" }
-    // Control por camara: el firmware ("9. Mano - ESP32 Control_camara") ya esta integrado en
-    // el receptor (MODO CAMARA). Los programas de la PC ("9. PC - Control_camara" y
-    // "10. PC - Control_2_camaras") siguen en la carpeta Códigos pero no en el workspace:
-    // el control se abre con "Control por camara.bat" de la carpeta 10.
+    {
+      "name": "1. Guante v1",
+      "path": "1. Guante v1"
+    },
+    {
+      "name": "1. Guante v2",
+      "path": "1. Guante v2"
+    },
+    {
+      "name": "1. Guante v3",
+      "path": "1. Guante v3"
+    },
+    {
+      "name": "2. Mano - Servomotores_mano_robot",
+      "path": "2. Mano - Servomotores_mano_robot"
+    },
+    {
+      "name": "2. Mano - Servos_esp32_PCA",
+      "path": "2. Mano - Servos_esp32_PCA"
+    },
+    {
+      "name": "3. ESP-NOW - Transmisor_C3",
+      "path": "3. ESP-NOW - Transmisor_C3"
+    },
+    {
+      "name": "3. ESP-NOW - Receptor_ESP32",
+      "path": "3. ESP-NOW - Receptor_ESP32"
+    },
+    {
+      "name": "3. ESP-NOW - Prueba_Servo_Sensor",
+      "path": "3. ESP-NOW - Prueba_Servo_Sensor"
+    },
+    {
+      "name": "4. Arduino - Pruebas_funcionales_flex_servos",
+      "path": "4. Arduino - Pruebas_funcionales_flex_servos"
+    },
+    {
+      "name": "4. Arduino - prueba_5_sensores_flex",
+      "path": "4. Arduino - prueba_5_sensores_flex"
+    },
+    {
+      "name": "4. Arduino - prueba_potenciometro_servo",
+      "path": "4. Arduino - prueba_potenciometro_servo"
+    },
+    {
+      "name": "4. Arduino - prueba_sensores_flex",
+      "path": "4. Arduino - prueba_sensores_flex"
+    },
+    {
+      "name": "4. Arduino - Sensor_flex",
+      "path": "4. Arduino - Sensor_flex"
+    },
+    {
+      "name": "5. Guante - ESP32-C3(Transmisor)",
+      "path": "5. Guante - ESP32-C3(Transmisor)"
+    },
+    {
+      "name": "5. Mano - ESP32(Receptor)",
+      "path": "5. Mano - ESP32(Receptor)"
+    },
+    {
+      "path": "11. Guante - ESP32-C3(Transmisor) v2"
+    }
   ],
   "settings": {
     // El repositorio de Git está en la carpeta raíz del proyecto

@@ -19,6 +19,10 @@
 // Flex 6, 7 y 8 (muneca): se arrastran entre si por como estan en el guante.
 // Aca no se corrige nada, se manda la resistencia tal cual y el receptor
 // separa el movimiento hacia adelante del movimiento hacia los costados.
+// 2026-12-19: flex 6, 7 y 8 REEMPLAZADOS. Con el guante puesto y la muneca derecha
+// marcan R6 ~12900, R7 ~11700, R8 ~11650 ohm (los anteriores ~20-50 kohm); al doblar
+// baja la resistencia (~-900 ohm el 6 hacia adelante, ~-450 a -600 los laterales).
+// R7 (C12) baja hacia el menique y R8 (C6) hacia el pulgar; hacia adelante bajan los tres.
 //
 // BATERIA (ver BATERIA mas abajo): divisor de 10k/10k en A2 del ADS1115.
 // Por debajo de BATERIA_BAJA avisa a la mano (bateriaBaja = 1 en el paquete):
