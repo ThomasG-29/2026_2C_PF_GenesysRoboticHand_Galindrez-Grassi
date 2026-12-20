@@ -1,7 +1,7 @@
 <a id="top"></a>
 
 <p align="center">
-  <img src="Multimedia/banner-genesys.png" alt="Genesys — Mano humanoide robótica teleoperada" width="100%">
+  <img src="Multimedia/banner github v2.png" alt="Genesys — Mano humanoide robótica teleoperada" width="100%">
 </p>
 
 <div align="center">
